@@ -33,7 +33,7 @@ function filterSql(key, val, params) {
 }
 
 export async function startShim({ port = 4020 } = {}) {
-  const db = new PGlite({ extensions: { pgcrypto } })
+  const db = new PGlite({ extensions: { pgcrypto }, parsers: { 1082: (v) => v } })
   await db.exec(`create role anon nologin; create role authenticated nologin; create role service_role nologin bypassrls;
     grant usage on schema public to anon, authenticated, service_role;
     alter default privileges in schema public grant all on tables to anon, authenticated, service_role;
@@ -55,7 +55,8 @@ export async function startShim({ port = 4020 } = {}) {
   async function handleRpc(req, res, name, body) {
     const args = JSON.parse(body || '{}')
     const keys = Object.keys(args)
-    const params = keys.map((k) => (args[k] !== null && typeof args[k] === 'object' ? JSON.stringify(args[k]) : args[k]))
+    // Arrays become Postgres array literals (uuid[] parameters); other objects are jsonb.
+    const params = keys.map((k) => (Array.isArray(args[k]) ? `{${args[k].map((x) => `"${String(x).replace(/"/g, '\\"')}"`).join(',')}}` : args[k] !== null && typeof args[k] === 'object' ? JSON.stringify(args[k]) : args[k]))
     const call = `${ident(name)}(${keys.map((k, i) => `${ident(k)} => $${i + 1}`).join(', ')})`
     try {
       const r = await asRole(roleOf(req), () => db.query(`select * from ${call}`, params))
@@ -100,11 +101,24 @@ export async function startShim({ port = 4020 } = {}) {
         const keys = Object.keys(rows[0])
         const vals = []
         const tuples = rows.map((row) => `(${keys.map((k) => { vals.push(row[k]); return `$${vals.length}` }).join(', ')})`)
-        const conflict = u.searchParams.get('on_conflict')
+        const conflictCols = (u.searchParams.get('on_conflict') || '').split(',').filter(Boolean)
         const merge = (req.headers.prefer || '').includes('merge-duplicates')
-        const tail = conflict && merge ? ` on conflict (${ident(conflict)}) do update set ${keys.filter((k) => k !== conflict).map((k) => `${ident(k)} = excluded.${ident(k)}`).join(', ')}` : ''
+        const tail = conflictCols.length && merge ? ` on conflict (${conflictCols.map(ident).join(', ')}) do update set ${keys.filter((k) => !conflictCols.includes(k)).map((k) => `${ident(k)} = excluded.${ident(k)}`).join(', ')}` : ''
         await asRole(role, () => db.query(`insert into ${ident(table)} (${keys.map(ident).join(', ')}) values ${tuples.join(', ')}${tail}`, vals))
         return json(res, 201, undefined)
+      }
+      if (req.method === 'DELETE') {
+        if (!where.length) return json(res, 400, { message: 'refusing unfiltered delete' })
+        await asRole(role, () => db.query(`delete from ${ident(table)}${w}`, params))
+        return json(res, 204, undefined)
+      }
+      if (req.method === 'PATCH') {
+        const patch = JSON.parse(body)
+        const keys = Object.keys(patch)
+        const vals = [...params]
+        const sets = keys.map((k) => { vals.push(patch[k]); return `${ident(k)} = $${vals.length}` })
+        await asRole(role, () => db.query(`update ${ident(table)} set ${sets.join(', ')}${w}`, vals))
+        return json(res, 204, undefined)
       }
     } catch (e) {
       return json(res, 400, { message: e.message })
@@ -118,11 +132,26 @@ export async function startShim({ port = 4020 } = {}) {
     req.on('end', () => serial(async () => {
       const raw = Buffer.concat(chunks)
       const u = new URL(req.url, 'http://x')
-      if (u.pathname === '/__sql') return json(res, 200, (await db.query(raw.toString())).rows)
+      if (u.pathname === '/__sql') {
+        const q = raw.toString()
+        try { return json(res, 200, (await db.query(q)).rows) } catch (e) {
+          if (!/multiple commands/i.test(String(e.message))) return json(res, 500, { message: String(e.message) })
+          const out = await db.exec(q)
+          return json(res, 200, out.at(-1)?.rows || [])
+        }
+      }
       const rpc = /^\/rest\/v1\/rpc\/(\w+)$/.exec(u.pathname)
       if (rpc) return handleRpc(req, res, rpc[1], raw.toString())
       const tbl = /^\/rest\/v1\/(\w+)$/.exec(u.pathname)
       if (tbl) return handleTable(req, res, tbl[1], u, raw.toString())
+      const bulk = /^\/storage\/v1\/object\/([\w-]+)$/.exec(u.pathname)
+      if (bulk && req.method === 'DELETE') {
+        if (roleOf(req) !== 'service_role') return json(res, 403, { message: 'storage requires service role' })
+        const { prefixes = [] } = JSON.parse(raw.toString() || '{}')
+        const removed = []
+        for (const p of prefixes) if (objects.delete(`${bulk[1]}/${p}`)) removed.push({ name: p })
+        return json(res, 200, removed)
+      }
       const obj = /^\/storage\/v1\/object\/(?:authenticated\/)?([\w-]+)\/(.+)$/.exec(u.pathname)
       if (obj) {
         if (roleOf(req) !== 'service_role') return json(res, 403, { message: 'storage requires service role' })

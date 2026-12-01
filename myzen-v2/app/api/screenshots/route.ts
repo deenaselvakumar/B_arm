@@ -20,9 +20,15 @@ export async function GET(req: NextRequest) {
     const cfg = await orgConfig()
     let items: unknown[] = []
     if (ids.length) {
-      const day = req.nextUrl.searchParams.get('day')
+      const sp = req.nextUrl.searchParams
+      const day = sp.get('day')
+      const from = sp.get('from'), to = sp.get('to')
+      const ok = (v: string | null): v is string => !!v && /^\d{4}-\d{2}-\d{2}$/.test(v)
       let q = serviceClient().from('screenshots').select('id,employee_id,captured_at,app_name,uploaded,blurred').in('employee_id', ids).order('captured_at', { ascending: false }).limit(200)
-      if (day && /^\d{4}-\d{2}-\d{2}$/.test(day)) q = q.gte('captured_at', `${day}T00:00:00+05:30`).lt('captured_at', `${day}T23:59:59.999+05:30`)
+      if (ok(from) || ok(to)) {
+        if (ok(from)) q = q.gte('captured_at', `${from}T00:00:00+05:30`)
+        if (ok(to)) q = q.lte('captured_at', `${to}T23:59:59.999+05:30`)
+      } else if (ok(day)) q = q.gte('captured_at', `${day}T00:00:00+05:30`).lte('captured_at', `${day}T23:59:59.999+05:30`)
       const { data, error } = await q
       if (error) throw new Error(error.message)
       items = data ?? []

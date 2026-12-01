@@ -1,9 +1,9 @@
 'use client'
 
-import { Users, TrendingUp, Clock, Activity } from 'lucide-react'
+import { Users, TrendingUp, Clock, Activity, Coffee, AlarmClock } from 'lucide-react'
 import { PieChart, Pie, Cell, ResponsiveContainer, BarChart, Bar, XAxis, YAxis, Tooltip, LineChart, Line, CartesianGrid } from 'recharts'
 import { Loading, useSnapshot } from '@/components/SnapshotProvider'
-import { appUsage, fmtMin, istDay, monthLabel, monthTotals, pct, productivityTrend, staff } from '@/lib/derive'
+import { appUsage, attendanceCells, fmtMin, istDay, monthLabel, monthTotals, pct, productivityTrend, staff, todayCard, addDays } from '@/lib/derive'
 
 export default function DashboardPage() {
   const { snap } = useSnapshot()
@@ -37,6 +37,15 @@ export default function DashboardPage() {
   for (const a of appUsage(snap, null, sinceDay)) apps.set(a.app, (apps.get(a.app) ?? 0) + a.minutes)
   const topApps = [...apps.entries()].sort((a, b) => b[1] - a[1]).slice(0, 8).map(([name, minutes]) => ({ name, minutes: Math.round(minutes) }))
 
+  const trend = productivityTrend(snap)
+  const card = todayCard(snap)
+  const flagRows = people.map((e) => {
+    const [c] = attendanceCells(snap, e, [snap.today])
+    const week = attendanceCells(snap, e, Array.from({ length: 7 }, (_, i) => addDays(snap.today, i - 6)))
+    return { e, today: c, lateWeek: week.filter((x) => x.flags?.late).length, earlyWeek: week.filter((x) => x.flags?.early).length }
+  }).filter((r) => r.today.flags?.late || r.today.flags?.early || r.lateWeek || r.earlyWeek)
+  const names = (list: typeof people) => list.length ? list.map((e) => e.name).join(', ') : 'Nobody'
+
   const stats = [
     { title: 'Online Now', value: online, subtitle: `of ${people.length} employees`, icon: Users, color: 'bg-green-500' },
     { title: 'Avg Productivity (today)', value: pct(avgProductivity), subtitle: 'productive ÷ online time', icon: TrendingUp, color: 'bg-blue-500' },
@@ -68,15 +77,58 @@ export default function DashboardPage() {
         ))}
       </div>
 
+      <div className="bg-white rounded-xl shadow-sm border border-gray-200 p-6" data-testid="today-card">
+        <div className="flex flex-wrap items-center justify-between gap-2 mb-4">
+          <h2 className="text-lg font-semibold text-gray-900">Today at a glance</h2>
+          <span className="text-sm text-gray-500">Team productivity <b className="text-blue-600">{pct(card.productivity)}</b> · idle {fmtMin(card.idleMin)}</span>
+        </div>
+        <div className="grid md:grid-cols-3 gap-4">
+          {[
+            { title: 'Online', list: card.online, cls: 'bg-green-50 text-green-800', icon: Users },
+            { title: 'On break', list: card.onBreak, cls: 'bg-yellow-100 text-yellow-800', icon: Coffee },
+            { title: 'Offline', list: card.offline, cls: 'bg-gray-100 text-gray-800', icon: Clock },
+          ].map((c) => (
+            <div key={c.title} className={`rounded-lg p-4 ${c.cls}`}>
+              <p className="flex items-center gap-2 text-sm font-semibold"><c.icon className="w-4 h-4" />{c.title} ({c.list.length})</p>
+              <p className="text-sm mt-1">{names(c.list)}</p>
+            </div>
+          ))}
+        </div>
+        <p className="text-sm text-gray-600 mt-4"><b className="text-gray-800">Top apps today:</b> {card.topApps.length ? card.topApps.map((a) => `${a.app} ${fmtMin(a.minutes)}`).join(' · ') : 'no activity synced yet'}</p>
+      </div>
+
+      <div className="bg-white rounded-xl shadow-sm border border-gray-200 p-6" data-testid="late-early">
+        <h2 className="text-lg font-semibold text-gray-900 mb-1 flex items-center gap-2"><AlarmClock className="w-5 h-5 text-amber-600" /> Late login / early logout</h2>
+        <p className="text-sm text-gray-500 mb-3">Shift {snap.config.shiftStart}-{snap.config.shiftEnd} IST, {snap.config.graceMinutes} min grace (change in Settings).</p>
+        {flagRows.length === 0 ? <p className="text-sm text-gray-500">No late logins or early logouts today or in the last 7 days.</p> : (
+          <table className="w-full text-sm">
+            <thead><tr className="border-b border-gray-200 text-left font-semibold text-gray-700"><th className="py-2 px-2">Employee</th><th className="px-2">Today</th><th className="px-2">Late days (7d)</th><th className="px-2">Early-out days (7d)</th></tr></thead>
+            <tbody>
+              {flagRows.map(({ e, today, lateWeek, earlyWeek }) => (
+                <tr key={e.id} className="border-b border-gray-100">
+                  <td className="py-2 px-2 font-medium text-gray-900">{e.name}</td>
+                  <td className="px-2">
+                    {today.flags?.late && <span className="mr-2 px-2 py-0.5 rounded-full text-xs bg-yellow-100 text-yellow-800">Late {today.flags.lateMin}m</span>}
+                    {today.flags?.early && <span className="px-2 py-0.5 rounded-full text-xs bg-red-100 text-red-700">Early {today.flags.earlyMin}m</span>}
+                    {!today.flags?.late && !today.flags?.early && <span className="text-gray-400">-</span>}
+                  </td>
+                  <td className="px-2">{lateWeek || '-'}</td><td className="px-2">{earlyWeek || '-'}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        )}
+      </div>
+
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
         <div className="bg-white rounded-xl shadow-sm border border-gray-200 p-6">
           <h2 className="text-lg font-semibold text-gray-900 mb-4">Productivity Trend (team, last 14 days)</h2>
           <ResponsiveContainer width="100%" height={250}>
-            <LineChart data={productivityTrend(snap)}>
+            <LineChart data={trend}>
               <CartesianGrid strokeDasharray="3 3" stroke="#e5e7eb" />
               <XAxis dataKey="label" stroke="#6b7280" />
               <YAxis domain={[0, 100]} stroke="#6b7280" unit="%" />
-              <Tooltip formatter={(v: number) => `${v}%`} labelFormatter={(l) => `Oct ${l}`} />
+              <Tooltip formatter={(v: number) => `${v}%`} labelFormatter={(l) => trend.find((x) => x.label === l)?.date ?? String(l)} />
               <Line type="monotone" dataKey="productivity" stroke="#3b82f6" strokeWidth={2} dot={{ r: 3 }} />
             </LineChart>
           </ResponsiveContainer>

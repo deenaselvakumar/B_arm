@@ -2,10 +2,12 @@
 
 import { useState } from 'react'
 import { Mail, Briefcase, Calendar, TrendingUp, Clock, Activity } from 'lucide-react'
-import { BarChart, Bar, XAxis, YAxis, Tooltip, ResponsiveContainer, CartesianGrid } from 'recharts'
+import { BarChart, Bar, XAxis, YAxis, Tooltip, ResponsiveContainer, CartesianGrid, LineChart, Line } from 'recharts'
 import ScreenshotGallery from '@/components/ScreenshotGallery'
 import { Loading, useSnapshot } from '@/components/SnapshotProvider'
-import { appUsage, buildTimesheet, fmtHM, fmtMin, initials, isSunday, istTime, liveState, monthDates, monthLabel, monthTotals, pct, staff } from '@/lib/derive'
+import { DateRange, SearchBox, matches } from '@/components/Controls'
+import { appUsage, attendanceCells, attendanceTotals, buildTimesheet, fmtHM, fmtMin, initials, istTime, liveState, monthDates, monthLabel, monthTotals, pct, shiftOf, staff, weeklyTrend } from '@/lib/derive'
+import { dayFlags } from '@/lib/shift'
 
 const TABS = ['Overview', 'Attendance', 'Timesheet', 'Productivity', 'Apps & URLs', 'Performance Summary', 'Screenshots', 'Settings'] as const
 type Tab = (typeof TABS)[number]
@@ -21,6 +23,8 @@ export default function UserDetailPage() {
   const { snap } = useSnapshot()
   const [selected, setSelected] = useState<string | null>(null)
   const [tab, setTab] = useState<Tab>('Overview')
+  const [q, setQ] = useState('')
+  const [tsRange, setTsRange] = useState<{ from: string; to: string } | null>(null)
   if (!snap) return <Loading />
 
   const people = staff(snap)
@@ -29,8 +33,14 @@ export default function UserDetailPage() {
 
   const totals = monthTotals(snap, emp.id)
   const timesheet = buildTimesheet(snap, emp.id)
-  const byDate = new Map(timesheet.map((d) => [d.date, d]))
   const dates = monthDates(snap.today)
+  const cells = attendanceCells(snap, emp, dates)
+  const att = attendanceTotals(cells)
+  const shift = shiftOf(snap, emp)
+  const weekly = weeklyTrend(snap, emp.id)
+  const tsFrom = tsRange?.from ?? ''
+  const tsTo = tsRange?.to ?? ''
+  const tsRows = timesheet.filter((d) => (!tsFrom || d.date >= tsFrom) && (!tsTo || d.date <= tsTo))
   const live = liveState(snap, emp.id)
   const apps = appUsage(snap, emp.id)
   const daily = snap.dailyStats.filter((r) => r.employee_id === emp.id && r.stat_date.startsWith(snap.today.slice(0, 7)))
@@ -44,8 +54,9 @@ export default function UserDetailPage() {
         <p className="text-gray-600 mt-1">{monthLabel(snap.today)}</p>
       </div>
 
+      <SearchBox value={q} onChange={setQ} placeholder="Find an employee" />
       <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-6 gap-3">
-        {people.map((p) => {
+        {people.filter((p) => p.id === emp.id || matches(q, p.name, p.email, p.department, p.role)).map((p) => {
           const m = monthTotals(snap, p.id)
           return (
             <button key={p.id} onClick={() => setSelected(p.id)}
@@ -101,10 +112,25 @@ export default function UserDetailPage() {
                   </div>
                 ))}
               </div>
+              <div data-testid="weekly-trend">
+                <h3 className="font-semibold text-gray-900 mb-2">Weekly productivity trend</h3>
+                {weekly.length === 0 ? <p className="text-sm text-gray-500">Not enough data yet.</p> : (
+                  <ResponsiveContainer width="100%" height={220}>
+                    <LineChart data={weekly}>
+                      <CartesianGrid strokeDasharray="3 3" stroke="#e5e7eb" />
+                      <XAxis dataKey="label" /><YAxis domain={[0, 100]} unit="%" />
+                      <Tooltip formatter={(v: number, n: string) => (n === 'productivity' ? `${v}%` : `${v}h`)} labelFormatter={(l) => `Week of ${l}`} />
+                      <Line type="monotone" dataKey="productivity" stroke="#3b82f6" strokeWidth={2} dot={{ r: 3 }} />
+                    </LineChart>
+                  </ResponsiveContainer>
+                )}
+                <p className="text-xs text-gray-500">Productive time ÷ online time per week (Mon-Sun), from the last ~9 weeks.</p>
+              </div>
               <div>
                 <h3 className="font-semibold text-gray-900 mb-2">Right now</h3>
                 <p className="text-gray-700">
                   {live.onBreak ? 'On break' : live.punchedIn ? `Punched in since ${istTime(live.since!)}` : live.punchedInToday ? 'Punched out for today' : 'Not punched in today'}
+                  {live.lastSession && !live.lastSession.is_active && ' · idle (no keyboard/mouse input)'}
                   {live.lastSession && ` · last app: ${live.lastSession.app_name ?? 'Idle'}${live.lastSession.url ? ` (${live.lastSession.url})` : ''}`}
                 </p>
               </div>
@@ -112,50 +138,65 @@ export default function UserDetailPage() {
           )}
 
           {tab === 'Attendance' && (
-            <div className="grid grid-cols-7 gap-2">
-              {['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'].map((d) => <div key={d} className="text-center text-sm font-semibold text-gray-700 py-1">{d}</div>)}
-              {Array.from({ length: new Date(`${dates[0]}T00:00:00Z`).getUTCDay() }, (_, i) => <div key={`pad${i}`} />)}
-              {dates.map((d) => {
-                const r = byDate.get(d)
-                const future = d > snap.today
-                const present = !!r?.firstIn
-                const cls = future ? 'bg-gray-50 text-gray-300' : present ? 'bg-green-100 text-green-900' : isSunday(d) ? 'bg-gray-100 text-gray-400' : 'bg-red-100 text-red-900'
-                return (
-                  <div key={d} className={`aspect-square flex flex-col items-center justify-center rounded-lg text-sm ${cls}`}>
-                    <span className="font-semibold">{Number(d.slice(8))}</span>
-                    <span className="text-[11px]">{future ? '' : present ? fmtHM(r!.workedMin) : isSunday(d) ? 'Off' : 'A'}</span>
-                  </div>
-                )
-              })}
+            <div className="space-y-3">
+              <p className="text-sm text-gray-500">Shift {shift.start}-{shift.end} IST, {shift.graceMin} min grace. Holidays and approved leave are not counted as absent.</p>
+              <div className="grid grid-cols-7 gap-2">
+                {['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'].map((d) => <div key={d} className="text-center text-sm font-semibold text-gray-700 py-1">{d}</div>)}
+                {Array.from({ length: new Date(`${dates[0]}T00:00:00Z`).getUTCDay() }, (_, i) => <div key={`pad${i}`} />)}
+                {cells.map((c) => {
+                  const cls = { future: 'bg-gray-50 text-gray-300', present: 'bg-green-100 text-green-900', holiday: 'bg-blue-50 text-blue-700', leave: 'bg-purple-50 text-purple-700', weekoff: 'bg-gray-100 text-gray-400', absent: 'bg-red-100 text-red-900' }[c.status]
+                  const short = c.status === 'present' ? fmtHM(c.row!.workedMin) : c.status === 'holiday' ? 'Holiday' : c.status === 'leave' ? 'Leave' : c.status === 'weekoff' ? 'Off' : c.status === 'absent' ? 'A' : ''
+                  return (
+                    <div key={c.date} title={c.label} className={`aspect-square flex flex-col items-center justify-center rounded-lg text-sm ${cls}`}>
+                      <span className="font-semibold">{Number(c.date.slice(8))}</span>
+                      <span className="text-[11px]">{short}</span>
+                      {(c.flags?.late || c.flags?.early) && <span className="text-[10px] font-medium text-amber-700">{c.flags.late ? 'late' : ''}{c.flags.late && c.flags.early ? ' · ' : ''}{c.flags.early ? 'early' : ''}</span>}
+                    </div>
+                  )
+                })}
+              </div>
+              <p className="text-sm text-gray-600">Present {att.present} · Absent {att.absent} · Holidays {att.holiday} · Leave {att.leave} · Late {att.late} · Early out {att.early} · Overtime {fmtMin(att.overtimeMin)}</p>
             </div>
           )}
 
           {tab === 'Timesheet' && (
             <div className="overflow-x-auto">
-              <p className="text-sm text-gray-500 mb-3">Punches and breaks come from the desktop app. Manual entries are time the employee logged by hand.</p>
+              <div className="flex flex-wrap items-end justify-between gap-3 mb-3">
+                <p className="text-sm text-gray-500">Punches and breaks come from the desktop app. Manual entries are time the employee logged by hand. Overtime = worked time beyond the {fmtMin(shift.lengthMin)} shift.</p>
+                <DateRange from={tsFrom} to={tsTo} max={snap.today} onChange={(f, t) => setTsRange({ from: f, to: t })} />
+              </div>
               <table className="w-full text-sm">
                 <thead>
                   <tr className="border-b border-gray-200 text-left font-semibold text-gray-700">
                     <th className="py-2 px-3">Date</th><th className="py-2 px-3">Punch in</th><th className="py-2 px-3">Punch out</th>
-                    <th className="py-2 px-3">Breaks</th><th className="py-2 px-3">Worked</th><th className="py-2 px-3">Manual entries</th>
+                    <th className="py-2 px-3">Breaks</th><th className="py-2 px-3">Worked</th><th className="py-2 px-3">Overtime</th><th className="py-2 px-3">Flags</th><th className="py-2 px-3">Manual entries</th>
                   </tr>
                 </thead>
                 <tbody>
-                  {timesheet.map((d) => (
+                  {tsRows.map((d) => {
+                    const f = dayFlags(d, shift)
+                    return (
                     <tr key={d.date} className="border-b border-gray-100 align-top">
                       <td className="py-2 px-3 font-medium text-gray-900">{d.date}</td>
                       <td className="py-2 px-3">{d.firstIn ? istTime(d.firstIn) : '-'}</td>
                       <td className="py-2 px-3">{d.lastOut ? istTime(d.lastOut) : d.open ? <span className="text-green-700">in progress</span> : d.missingOut ? <span className="text-red-600">missing</span> : '-'}</td>
                       <td className="py-2 px-3">{d.breakMin ? `${d.breakMin}m` : '-'}</td>
                       <td className="py-2 px-3">{d.firstIn ? fmtMin(d.workedMin) : '-'}</td>
+                      <td className="py-2 px-3">{f.overtimeMin ? fmtMin(f.overtimeMin) : '-'}</td>
+                      <td className="py-2 px-3">
+                        {f.late && <span className="mr-1 px-1.5 py-0.5 rounded-full text-xs bg-yellow-100 text-yellow-800">late {f.lateMin}m</span>}
+                        {f.early && <span className="px-1.5 py-0.5 rounded-full text-xs bg-red-100 text-red-700">early {f.earlyMin}m</span>}
+                        {!f.late && !f.early && '-'}
+                      </td>
                       <td className="py-2 px-3">
                         {d.manual.length === 0 ? '-' : d.manual.map((m) => (
                           <div key={m.id}>{m.hours}h · {m.description} <span className={`ml-1 text-xs px-1.5 py-0.5 rounded-full ${m.approved ? 'bg-green-100 text-green-700' : 'bg-yellow-100 text-yellow-700'}`}>{m.approved ? 'approved' : 'pending'}</span></div>
                         ))}
                       </td>
                     </tr>
-                  ))}
-                  {timesheet.length === 0 && <tr><td colSpan={6} className="py-6 text-center text-gray-500">No attendance recorded yet.</td></tr>}
+                    )
+                  })}
+                  {tsRows.length === 0 && <tr><td colSpan={8} className="py-6 text-center text-gray-500">No attendance recorded for this range.</td></tr>}
                 </tbody>
               </table>
             </div>
@@ -186,7 +227,7 @@ export default function UserDetailPage() {
 
           {tab === 'Apps & URLs' && (
             <div>
-              <p className="text-sm text-gray-500 mb-3">Active time over the last 7 days.</p>
+              <p className="text-sm text-gray-500 mb-3">Active time over the last 14 days.</p>
               <table className="w-full text-sm">
                 <thead><tr className="border-b border-gray-200 text-left font-semibold text-gray-700"><th className="py-2 px-3">App</th><th className="px-3">URL</th><th className="px-3">Category</th><th className="px-3">Time</th></tr></thead>
                 <tbody>
@@ -209,6 +250,8 @@ export default function UserDetailPage() {
                 ['Total online', fmtMin(totals.online)], ['Total productive', fmtMin(totals.productive)], ['Total idle', fmtMin(totals.idle)],
                 ['Unproductive', fmtMin(totals.unproductive)], ['Break time', fmtMin(totals.breaks)],
                 ['Manual time logged', `${timesheet.reduce((a, d) => a + d.manualHours, 0)}h`],
+                ['Late logins', String(att.late)], ['Early logouts', String(att.early)], ['Overtime', fmtMin(att.overtimeMin)],
+                ['Holidays', String(att.holiday)], ['Leave days', String(att.leave)],
               ].map(([l, v]) => (
                 <div key={l} className="bg-gray-50 rounded-lg p-4"><p className="text-sm text-gray-600">{l}</p><p className="text-2xl font-bold text-gray-900">{v}</p></div>
               ))}
@@ -222,12 +265,13 @@ export default function UserDetailPage() {
               {[
                 ['Name', emp.name], ['Email', emp.email], ['Department', emp.department ?? '-'], ['Role', emp.role ?? '-'],
                 ['Idle threshold', `${snap.config.idleThresholdSeconds}s without input`],
+                ['Shift', `${shift.start}-${shift.end} IST (${shift.graceMin} min grace)`],
                 ['Screenshots', snap.config.screenshotsEnabled ? 'Enabled by policy' : 'Off (default)'],
                 ['Keystroke content', 'Never collected'],
               ].map(([l, v]) => (
                 <div key={l} className="bg-gray-50 rounded-lg p-4"><dt className="text-gray-500">{l}</dt><dd className="font-medium text-gray-900 mt-1">{v}</dd></div>
               ))}
-              <p className="text-gray-500 md:col-span-2">Read-only. Change settings in Supabase (system_config, employees).</p>
+              <p className="text-gray-500 md:col-span-2">Read-only. Organisation settings are on the Settings page (administrator only).</p>
             </dl>
           )}
         </div>

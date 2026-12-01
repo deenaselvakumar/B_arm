@@ -2,19 +2,21 @@
 
 import { useCallback, useEffect, useState } from 'react'
 import { Camera } from 'lucide-react'
+import { DateRange } from '@/components/Controls'
 
-interface Item { id: string; employee_id: string; captured_at: string; app_name: string | null; uploaded: boolean }
+interface Item { id: string; employee_id: string; captured_at: string; app_name: string | null; uploaded: boolean; blurred?: boolean }
 interface Employee { id: string; name: string; email: string; department: string | null }
 interface Resp { mode: 'demo' | 'supabase'; enabled: boolean; teams?: string[]; employees: Employee[]; items: Item[]; note?: string; error?: string }
 
 const istDay = (d = new Date()) => d.toLocaleDateString('en-CA', { timeZone: 'Asia/Kolkata' })
-const istTime = (iso: string) => new Date(iso).toLocaleTimeString('en-IN', { timeZone: 'Asia/Kolkata', hour: '2-digit', minute: '2-digit' })
+const istTime = (iso: string) => new Date(iso).toLocaleString('en-IN', { timeZone: 'Asia/Kolkata', day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit' })
 
 // Manager-only gallery. Everything it shows comes from /api/screenshots, which only returns employees mapped to the
 // logged-in manager, and images are streamed by /api/screenshots/<id>/image with the same check.
 export default function ScreenshotGallery({ employeeId }: { employeeId?: string }) {
   const [employee, setEmployee] = useState(employeeId ?? '')
-  const [day, setDay] = useState(istDay())
+  const [from, setFrom] = useState(istDay())
+  const [to, setTo] = useState(istDay())
   const [data, setData] = useState<Resp | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [open, setOpen] = useState<Item | null>(null)
@@ -23,7 +25,7 @@ export default function ScreenshotGallery({ employeeId }: { employeeId?: string 
 
   const load = useCallback(async () => {
     try {
-      const qs = new URLSearchParams({ day })
+      const qs = new URLSearchParams({ from, to })
       if (employee) qs.set('employee', employee)
       const res = await fetch(`/api/screenshots?${qs}`, { cache: 'no-store' })
       const j = await res.json()
@@ -32,7 +34,7 @@ export default function ScreenshotGallery({ employeeId }: { employeeId?: string 
     } catch (e) {
       setError(e instanceof Error ? e.message : 'Failed to load')
     }
-  }, [employee, day])
+  }, [employee, from, to])
 
   useEffect(() => { load() }, [load])
 
@@ -49,9 +51,7 @@ export default function ScreenshotGallery({ employeeId }: { employeeId?: string 
             </select>
           </label>
         )}
-        <label className="text-sm text-gray-600">Day
-          <input type="date" value={day} max={istDay()} onChange={(e) => setDay(e.target.value)} className="block mt-1 border border-gray-300 rounded-lg px-3 py-2 bg-white text-gray-900" />
-        </label>
+        <DateRange from={from} to={to} max={istDay()} onChange={(f, t) => { setFrom(f); setTo(t) }} />
         <button onClick={load} className="px-4 py-2 text-sm bg-white border border-gray-200 rounded-lg hover:bg-gray-50">Refresh</button>
       </div>
 
@@ -68,7 +68,7 @@ export default function ScreenshotGallery({ employeeId }: { employeeId?: string 
       )}
 
       {data && data.items.length === 0 && data.mode === 'supabase' && data.employees.length > 0 && (
-        <div className="text-center text-gray-500 py-12"><Camera className="w-8 h-8 mx-auto mb-2 text-gray-300" />No screenshots for this day.</div>
+        <div className="text-center text-gray-500 py-12"><Camera className="w-8 h-8 mx-auto mb-2 text-gray-300" />No screenshots in this date range.</div>
       )}
 
       <div className="grid grid-cols-2 md:grid-cols-3 xl:grid-cols-4 gap-4">
@@ -76,7 +76,7 @@ export default function ScreenshotGallery({ employeeId }: { employeeId?: string 
           <button key={s.id} onClick={() => s.uploaded && setOpen(s)} className="text-left bg-white border border-gray-200 rounded-lg overflow-hidden hover:shadow">
             {s.uploaded ? (
               // eslint-disable-next-line @next/next/no-img-element
-              <img src={`/api/screenshots/${s.id}/image`} alt={`Screenshot of ${name(s.employee_id)} at ${istTime(s.captured_at)}`} loading="lazy" className="w-full h-32 object-cover bg-gray-100" />
+              <img src={`/api/screenshots/${s.id}/image?kind=list`} alt={`Screenshot of ${name(s.employee_id)} at ${istTime(s.captured_at)}`} loading="lazy" className="w-full h-32 object-cover bg-gray-100" />
             ) : (
               <div className="h-32 bg-gray-100 flex items-center justify-center text-xs text-gray-500 px-2 text-center">Image not uploaded (metadata only)</div>
             )}
@@ -92,7 +92,7 @@ export default function ScreenshotGallery({ employeeId }: { employeeId?: string 
         <div className="fixed inset-0 z-50 bg-black/70 flex items-center justify-center p-6" onClick={() => setOpen(null)} role="dialog" aria-modal="true">
           <div className="bg-white rounded-xl max-w-5xl w-full max-h-full overflow-auto p-3" onClick={(e) => e.stopPropagation()}>
             <div className="flex justify-between text-sm mb-2">
-              <span className="font-medium">{name(open.employee_id)} · {istTime(open.captured_at)} IST{open.app_name ? ` · ${open.app_name}` : ''}</span>
+              <span className="font-medium">{name(open.employee_id)} · {istTime(open.captured_at)} IST{open.app_name ? ` · ${open.app_name}` : ''}{open.blurred ? ' · blurred' : ''}</span>
               <button onClick={() => setOpen(null)} className="text-gray-500 hover:text-gray-800">Close</button>
             </div>
             {/* eslint-disable-next-line @next/next/no-img-element */}

@@ -171,7 +171,7 @@ export function attendanceCells(s: Snapshot, e: EmployeeRow, dates: string[]): A
   return dates.map((date) => {
     const row = byDate.get(date)
     if (row?.firstIn) return { date, status: 'present', label: row.missingOut ? 'No punch-out' : fmtHM(row.workedMin), row, flags: dayFlags(row, shift) }
-    if (date > s.today) return { date, status: 'future', label: '' }
+    if (date >= s.today) return { date, status: 'future', label: '' } // today without a punch-in yet is not absent
     const k = dayKind(s, e.id, date)
     if (k.kind === 'holiday') return { date, status: 'holiday', label: `Holiday: ${k.label}` }
     if (k.kind === 'leave') return { date, status: 'leave', label: `Leave (${k.label})` }

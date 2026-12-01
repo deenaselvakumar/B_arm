@@ -32,7 +32,7 @@ test.before(async () => {
   shim = await startShim({ port: 4020 })
   next = spawn(process.execPath, ['node_modules/next/dist/bin/next', 'start', '-p', '3200'], {
     cwd: new URL('..', import.meta.url).pathname,
-    env: { ...process.env, NEXT_PUBLIC_SUPABASE_URL: shim.url, SUPABASE_SERVICE_ROLE_KEY: SERVICE_KEY, SESSION_SECRET: 'e2e-secret', LOGIN_RATE_LIMIT: '1000' },
+    env: { ...process.env, NEXT_PUBLIC_SUPABASE_URL: shim.url, SUPABASE_SERVICE_ROLE_KEY: SERVICE_KEY, SESSION_SECRET: 'e2e-secret', LOGIN_RATE_LIMIT: '1000', CRON_SECRET: 'cron-e2e-secret' },
     stdio: 'ignore',
   })
   for (let i = 0; i < 60; i++) {
@@ -153,9 +153,10 @@ test('screenshots: off by default; when enabled the agent uploads and only the m
   const file = await riya.core.screenshots.maybeCapture()
   assert.ok(file, 'agent captures once enabled')
   assert.ok((await riya.core.syncNow()).ok)
-  const shot = (await sql(`select id, uploaded, storage_path, blurred from screenshots`))[0]
+  const shot = (await sql(`select id, uploaded, storage_path, blurred, size_bytes from screenshots`))[0]
+  assert.ok(shot.size_bytes > 0 && shot.size_bytes <= 80 * 1024)
   assert.equal(shot.uploaded, true)
-  assert.match(shot.storage_path, /\.png$/)
+  assert.match(shot.storage_path, /\.jpg$/, 'agent uploads a compressed JPEG')
   assert.ok(shim.objects.has(`screenshots/${shot.storage_path}`), 'bytes are in the (private) bucket')
 
   // server-side validation
@@ -178,9 +179,11 @@ test('screenshots: off by default; when enabled the agent uploads and only the m
   assert.equal(list.enabled, true)
   const img = await get(`/api/screenshots/${shot.id}/image`, m1)
   assert.equal(img.status, 200)
-  assert.equal(img.headers.get('content-type'), 'image/png')
+  assert.equal(img.headers.get('content-type'), 'image/jpeg')
   assert.match(img.headers.get('cache-control'), /no-store/)
-  assert.deepEqual(Buffer.from(await img.arrayBuffer()), PNG)
+  const bytes = Buffer.from(await img.arrayBuffer())
+  assert.deepEqual([...bytes.subarray(0, 2)], [0xff, 0xd8])
+  assert.deepEqual(bytes, shim.objects.get(`screenshots/${shot.storage_path}`).bytes, 'served bytes are exactly what is in the bucket')
   const all = await (await get('/api/screenshots', m1)).json()
   assert.ok(all.items.every((i) => all.employees.some((e) => e.id === i.employee_id)))
 
@@ -192,4 +195,211 @@ test('screenshots: off by default; when enabled the agent uploads and only the m
 
 test('portal starts on Node 18/20 without a native WebSocket (supabase-js realtime stubbed)', async () => {
   assert.equal((await get('/api/snapshot', (await portalLogin('manager@barm.in', 'myzen123')).cookie)).status, 200)
+})
+
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
+const send = (method, path, body, cookie) => fetch(`${PORTAL}${path}`, { method, headers: { 'Content-Type': 'application/json', ...(cookie ? { cookie } : {}) }, body: body === undefined ? undefined : JSON.stringify(body) })
+
+test('new pages and APIs need a session', async () => {
+  for (const p of ['/settings', '/rules', '/calendar']) assert.equal((await get(p)).status, 307, p)
+  for (const p of ['/api/settings', '/api/rules', '/api/audit']) assert.equal((await get(p)).status, 401, p)
+  assert.equal((await send('POST', '/api/calendar', {})).status, 401)
+  assert.equal((await send('POST', '/api/admin/retention')).status, 401, 'retention needs a session or the cron secret')
+  const m1 = (await portalLogin('manager@barm.in', 'myzen123')).cookie
+  for (const p of ['/settings', '/rules', '/calendar', '/dashboard', '/reports', '/employees', '/screenshots', '/user-detail', '/real-time']) assert.equal((await get(p, m1)).status, 200, p)
+})
+
+test('snapshot: activity is rolled up per employee/day/app, with the latest session per employee; scoped to the manager', async () => {
+  const m1 = (await portalLogin('manager@barm.in', 'myzen123')).cookie
+  const snap = await (await get('/api/snapshot', m1)).json()
+  assert.ok(snap.sessions.length > 0 && snap.sessions.every((x) => x.id.startsWith('rollup-')))
+  const keys = snap.sessions.map((x) => `${x.employee_id}|${x.start_time}|${x.app_name}|${x.url}|${x.category}|${x.is_active}`)
+  assert.equal(new Set(keys).size, keys.length, 'one row per employee/day/app/site/category')
+  assert.ok(snap.latest.length > 0)
+  const mine = new Set(snap.employees.map((e) => e.id))
+  assert.ok(snap.latest.every((x) => mine.has(x.employee_id)))
+  assert.equal(snap.manager.isAdmin, true)
+  assert.equal(snap.config.shiftStart, '09:00'); assert.equal(snap.config.graceMinutes, 10)
+  assert.ok(snap.holidays.length >= 0 && Array.isArray(snap.leaves) && Array.isArray(snap.consents))
+  const m2 = (await portalLogin('manager2@barm.in', 'myzen123')).cookie
+  assert.equal((await (await get('/api/snapshot', m2)).json()).manager.isAdmin, false)
+})
+
+test('consent: no screenshot data without consent; recorded once accepted; managers see the status', async () => {
+  await sql(`update system_config set config_value = 'true' where config_key = 'screenshots_enabled'; update system_config set config_value = '["*"]' where config_key = 'screenshot_teams'`)
+  const noConsent = makeCore({ consent: false, now: () => Date.now(), settings: { supabaseUrl: shim.url, supabaseAnonKey: ANON_KEY, portalUrl: PORTAL, screenshots: { enabled: true, teams: [], intervalMinutes: 10 } } })
+  noConsent.core.screenshots.capturer = async () => PNG
+  await noConsent.core.login('meera.n@barm.in', 'myzen123')
+  assert.equal(noConsent.core.state().consent.required, true)
+  assert.throws(() => noConsent.core.punch('in'), /Accept the monitoring policy/)
+  assert.equal(await noConsent.core.screenshots.maybeCapture(), null)
+  const subject = (await sql(`select id from employees where email = 'meera.n@barm.in'`))[0].id
+  const token = noConsent.core.store.session.token
+  const before = (await sql(`select count(*)::int c from screenshots`))[0].c
+  const up = await fetch(`${PORTAL}/api/agent/screenshot`, { method: 'POST', body: PNG, headers: { Authorization: `Bearer ${token}`, 'X-Shot-Id': '33333333-3333-4333-8333-333333333333', 'X-Captured-At': new Date().toISOString() } })
+  assert.equal(up.status, 403, 'portal refuses uploads without consent')
+  assert.equal((await sql(`select count(*)::int c from screenshots`))[0].c, before)
+
+  const m1 = (await portalLogin('manager@barm.in', 'myzen123')).cookie
+  const statusOf = async () => (await (await get('/api/snapshot', m1)).json()).consents.filter((c) => c.employee_id === subject)
+  assert.equal((await statusOf()).length, 0)
+  await noConsent.core.acceptConsent()
+  const rows = await statusOf()
+  assert.equal(rows.length, 1)
+  assert.equal(rows[0].policy_version, '1'); assert.equal(rows[0].device, 'test-pc')
+  noConsent.core.punch('in')
+  assert.ok(await noConsent.core.screenshots.maybeCapture(), 'captures after consent')
+
+  await sql(`update system_config set config_value = '2' where config_key = 'monitoring_policy_version'`)
+  assert.equal((await (await get('/api/snapshot', m1)).json()).config.policyVersion, '2')
+  await noConsent.core.refreshConfig()
+  assert.equal(noConsent.core.state().consent.required, true, 'a policy bump asks again')
+  assert.equal(noConsent.core.store.isTracking(), false)
+  await sql(`update system_config set config_value = '1' where config_key = 'monitoring_policy_version'`)
+  await noConsent.core.refreshConfig()
+  assert.equal(noConsent.core.state().consent.required, false)
+})
+
+test('blur: portal enforces org/team blur on upload; agent blurs when required', async () => {
+  const chandruAgent = agent({ screenshots: { enabled: true, teams: [], intervalMinutes: 10 } })
+  chandruAgent.core.screenshots.capturer = async () => PNG
+  await chandruAgent.core.login('deena.s@barm.in', 'myzen123')
+  chandruAgent.core.punch('in')
+  await sql(`update system_config set config_value = 'on' where config_key = 'screenshot_blur'`)
+  const token = chandruAgent.core.store.session.token
+  const raw = Buffer.from(require('node:fs').readFileSync(new URL('./fixture.jpg', import.meta.url)))
+  const post1 = (blurred) => fetch(`${PORTAL}/api/agent/screenshot`, { method: 'POST', body: raw, headers: { Authorization: `Bearer ${token}`, 'X-Shot-Id': '44444444-4444-4444-8444-444444444444', 'X-Captured-At': new Date().toISOString(), 'X-Blurred': blurred ? '1' : '0' } })
+  assert.equal((await post1(false)).status, 409, 'unblurred upload refused when blur is required')
+  assert.equal((await post1(true)).status, 200)
+  assert.equal((await sql(`select blurred from screenshots where id = '44444444-4444-4444-8444-444444444444'`))[0].blurred, true)
+  await chandruAgent.core.refreshConfig()
+  await chandruAgent.core.screenshots.maybeCapture()
+  assert.equal(chandruAgent.core.store.data.screenshots.at(-1).blurred, true, 'agent blurs because the org requires it')
+  await sql(`update system_config set config_value = 'off' where config_key = 'screenshot_blur'`)
+})
+
+test('audit: every image load is logged; managers see only their own views; logging failure blocks the image', async () => {
+  const m1 = (await portalLogin('manager@barm.in', 'myzen123')).cookie
+  const m2 = (await portalLogin('manager2@barm.in', 'myzen123')).cookie
+  const shot = (await sql(`select id, employee_id from screenshots where uploaded and storage_path is not null order by captured_at limit 1`))[0]
+  const mgr = (await sql(`select id from employees where email = 'manager@barm.in'`))[0].id
+  await sql(`delete from screenshot_views`)
+  assert.equal((await get(`/api/screenshots/${shot.id}/image?kind=list`, m1)).status, 200)
+  assert.equal((await get(`/api/screenshots/${shot.id}/image?kind=open`, m1)).status, 200)
+  assert.equal((await get(`/api/screenshots/${shot.id}/image`, m2)).status, 404)
+  const rows = await sql(`select manager_id, screenshot_id, employee_id, kind from screenshot_views order by viewed_at`)
+  assert.deepEqual(rows.map((r) => r.kind), ['list', 'open'], 'denied requests are not logged as views')
+  assert.ok(rows.every((r) => r.manager_id === mgr && r.screenshot_id === shot.id && r.employee_id === shot.employee_id))
+  const a1 = await (await get('/api/audit', m1)).json()
+  assert.equal(a1.views.length, 2)
+  assert.ok(a1.views[0].employee.length > 0)
+  assert.equal((await (await get('/api/audit?kind=open', m1)).json()).views.length, 1)
+  assert.equal((await (await get('/api/audit', m2)).json()).views.length, 0, 'other managers never see these rows')
+  await sql(`alter table screenshot_views rename to screenshot_views_x`)
+  const blocked = await get(`/api/screenshots/${shot.id}/image`, m1)
+  await sql(`alter table screenshot_views_x rename to screenshot_views`)
+  assert.equal(blocked.status, 500, 'fails closed when the audit row cannot be written')
+  assert.notEqual(blocked.headers.get('content-type'), 'image/jpeg')
+})
+
+test('settings: any manager can read, only the admin can write, values are validated', async () => {
+  const m1 = (await portalLogin('manager@barm.in', 'myzen123')).cookie
+  const m2 = (await portalLogin('manager2@barm.in', 'myzen123')).cookie
+  const r2 = await (await get('/api/settings', m2)).json()
+  assert.equal(r2.admin, false); assert.equal(r2.values.screenshot_retention_days, '30')
+  assert.equal((await send('PUT', '/api/settings', { screenshot_retention_days: 5 }, m2)).status, 403)
+  assert.equal((await get('/api/settings', m1).then((r) => r.json())).admin, true)
+  assert.equal((await send('PUT', '/api/settings', { screenshot_retention_days: 0 }, m1)).status, 400)
+  assert.equal((await send('PUT', '/api/settings', { screenshot_quality: 'abc' }, m1)).status, 400)
+  assert.equal((await send('PUT', '/api/settings', { shift_start: '25:00' }, m1)).status, 400)
+  assert.equal((await send('PUT', '/api/settings', { not_a_setting: '1' }, m1)).status, 400)
+  assert.equal((await send('PUT', '/api/settings', { service_role_key: 'x' }, m1)).status, 400)
+  const ok = await send('PUT', '/api/settings', { screenshot_retention_days: '14', screenshot_blur: 'off', screenshot_blur_teams: 'Design, AI/ML', screenshot_quality: 55, screenshot_interval_minutes: 7, grace_minutes: 15 }, m1)
+  assert.equal(ok.status, 200, await ok.clone().text())
+  const v = await (await get('/api/settings', m1)).json()
+  assert.equal(v.values.screenshot_retention_days, '14'); assert.equal(v.values.screenshot_blur_teams, '["Design","AI/ML"]')
+  assert.equal((await sql(`select config_value from system_config where config_key = 'screenshot_interval_minutes'`))[0].config_value, '7')
+  const snap = await (await get('/api/snapshot', m1)).json()
+  assert.equal(snap.config.graceMinutes, 15)
+  await send('PUT', '/api/settings', { screenshot_retention_days: 30, grace_minutes: 10, screenshot_blur_teams: '' }, m1)
+  // removing the flag takes effect immediately (not cached in the cookie)
+  await sql(`update employees set is_admin = false where email = 'manager@barm.in'`)
+  assert.equal((await send('PUT', '/api/settings', { grace_minutes: 20 }, m1)).status, 403)
+  await sql(`update employees set is_admin = true where email = 'manager@barm.in'`)
+})
+
+test('productivity rules: managers edit, agents receive them, AI apps are productive by default', async () => {
+  const m1 = (await portalLogin('manager@barm.in', 'myzen123')).cookie
+  const rules = (await (await get('/api/rules', m1)).json()).rules
+  for (const p of ['ChatGPT', 'Claude', 'Cursor']) assert.equal(rules.find((r) => r.pattern === p && r.rule_type === 'app')?.category, 'productive', p)
+  assert.equal(rules.find((r) => r.pattern === 'claude.ai')?.category, 'productive')
+  assert.equal((await send('POST', '/api/rules', { rule_type: 'domain', pattern: 'https://www.Notion.so/page?x=1', category: 'productive' }, m1)).status, 200)
+  assert.equal((await sql(`select category from app_category_rules where pattern = 'notion.so'`))[0].category, 'productive', 'URL is reduced to a lower-case host')
+  assert.equal((await send('POST', '/api/rules', { rule_type: 'domain', pattern: 'notion.so', category: 'unproductive' }, m1)).status, 200)
+  assert.equal((await sql(`select count(*)::int c, max(category) category from app_category_rules where pattern = 'notion.so'`))[0].c, 1, 'upsert, not duplicate')
+  assert.equal((await send('POST', '/api/rules', { rule_type: 'bogus', pattern: 'x', category: 'productive' }, m1)).status, 400)
+  assert.equal((await send('POST', '/api/rules', { rule_type: 'app', pattern: 'x', category: 'great' }, m1)).status, 400)
+  assert.equal((await send('POST', '/api/rules', { rule_type: 'domain', pattern: 'bad domain!', category: 'neutral' }, m1)).status, 400)
+  const { core } = agent()
+  await core.login('priya.s@barm.in', 'myzen123')
+  assert.ok(core.store.session.rules.some((r) => r.pattern === 'notion.so' && r.category === 'unproductive'))
+  assert.equal((await send('POST', '/api/rules', { rule_type: 'domain', pattern: 'notion.so', category: 'neutral' }, m1)).status, 200)
+  await core.refreshConfig()
+  assert.equal(core.store.session.rules.find((r) => r.pattern === 'notion.so').category, 'neutral', 'running agents pick up changes')
+  const id = (await sql(`select id from app_category_rules where pattern = 'notion.so'`))[0].id
+  assert.equal((await send('DELETE', `/api/rules?id=${id}`, undefined, m1)).status, 200)
+  assert.equal((await send('DELETE', `/api/rules?id=nope`, undefined, m1)).status, 400)
+})
+
+test('calendar: holidays are org-wide, leave only for your own employees; attendance data reaches the snapshot', async () => {
+  const m1 = (await portalLogin('manager@barm.in', 'myzen123')).cookie
+  const m2 = (await portalLogin('manager2@barm.in', 'myzen123')).cookie
+  const priya = (await sql(`select id from employees where email = 'priya.s@barm.in'`))[0].id
+  assert.equal((await send('POST', '/api/calendar', { kind: 'holiday', date: '2026-11-14', name: 'Children\'s Day' }, m1)).status, 200)
+  assert.equal((await send('POST', '/api/calendar', { kind: 'holiday', date: 'nope', name: 'x' }, m1)).status, 400)
+  assert.equal((await send('POST', '/api/calendar', { kind: 'holiday', date: '2026-11-15', name: '' }, m1)).status, 400)
+  const ok = await send('POST', '/api/calendar', { kind: 'leave', employee_id: priya, from: '2026-11-10', to: '2026-11-16', leave_type: 'casual', note: 'trip' }, m1)
+  assert.equal(ok.status, 200)
+  assert.equal((await ok.json()).days, 6, 'the Sunday in the range is skipped')
+  assert.equal((await send('POST', '/api/calendar', { kind: 'leave', employee_id: priya, from: '2026-11-10', to: '2026-11-10' }, m2)).status, 403, 'another manager cannot mark leave for my employee')
+  assert.equal((await send('POST', '/api/calendar', { kind: 'leave', employee_id: priya, from: '2026-11-10', to: '2026-01-01' }, m1)).status, 400)
+  assert.equal((await send('POST', '/api/calendar', { kind: 'leave', employee_id: priya, from: '2026-01-01', to: '2026-06-01' }, m1)).status, 400, 'at most 31 days')
+  const snap = await (await get('/api/snapshot', m1)).json()
+  assert.ok(snap.holidays.some((h) => h.holiday_date === '2026-11-14'))
+  assert.equal(snap.leaves.filter((l) => l.employee_id === priya && l.leave_date.startsWith('2026-11')).length >= 6, true)
+  assert.ok(!(await (await get('/api/snapshot', m2)).json()).leaves.some((l) => l.employee_id === priya))
+  const leaveId = (await sql(`select id from leaves where employee_id = '${priya}' and leave_date = '2026-11-10'`))[0].id
+  assert.equal((await send('DELETE', `/api/calendar?kind=leave&id=${leaveId}`, undefined, m2)).status, 404)
+  assert.equal((await send('DELETE', `/api/calendar?kind=leave&id=${leaveId}`, undefined, m1)).status, 200)
+  const hid = (await sql(`select id from holidays where holiday_date = '2026-11-14'`))[0].id
+  assert.equal((await send('DELETE', `/api/calendar?kind=holiday&id=${hid}`, undefined, m1)).status, 200)
+})
+
+test('retention: portal route deletes expired images and rows; protected by session/admin or the cron secret', async () => {
+  const empId = (await sql(`select id from employees where email = 'riya.menon@barm.in'`))[0].id
+  const m1 = (await portalLogin('manager@barm.in', 'myzen123')).cookie
+  const m2 = (await portalLogin('manager2@barm.in', 'myzen123')).cookie
+  await sql(`update system_config set config_value = '30' where config_key = 'screenshot_retention_days'; update system_config set config_value = '90' where config_key = 'activity_retention_days'`)
+  const old = '55555555-5555-4555-8555-555555555555'
+  shim.objects.set(`screenshots/${empId}/${old}.jpg`, { bytes: Buffer.from('x'), type: 'image/jpeg' })
+  await sql(`insert into screenshots (id, employee_id, storage_path, captured_at, uploaded) values ('${old}', '${empId}', '${empId}/${old}.jpg', now() - interval '45 days', true)`)
+  await sql(`insert into activity_sessions (id, employee_id, start_time, end_time, app_name, category, is_active, duration_ms) values ('66666666-6666-4666-8666-666666666666', '${empId}', now() - interval '120 days', now() - interval '120 days', 'Ancient', 'neutral', true, 1000)`)
+  const fresh = (await sql(`select count(*)::int c from screenshots where captured_at > now() - interval '30 days'`))[0].c
+  const daily = (await sql(`select count(*)::int c from daily_stats`))[0].c
+
+  assert.equal((await send('POST', '/api/admin/retention', undefined, m2)).status, 403, 'non-admin manager')
+  assert.equal((await fetch(`${PORTAL}/api/admin/retention`, { method: 'POST', headers: { 'x-cron-secret': 'wrong' } })).status, 401)
+  const run = await fetch(`${PORTAL}/api/admin/retention`, { method: 'POST', headers: { 'x-cron-secret': 'cron-e2e-secret' } })
+  const out = await run.json()
+  assert.equal(run.status, 200, JSON.stringify(out))
+  assert.equal(out.storage.objectsRemoved, 1)
+  assert.equal(shim.objects.has(`screenshots/${empId}/${old}.jpg`), false, 'storage object deleted')
+  assert.equal((await sql(`select count(*)::int c from screenshots where id = '${old}'`))[0].c, 0, 'row deleted')
+  assert.equal((await sql(`select count(*)::int c from screenshots where captured_at > now() - interval '30 days'`))[0].c, fresh, 'recent screenshots untouched')
+  assert.equal((await sql(`select count(*)::int c from activity_sessions where app_name = 'Ancient'`))[0].c, 0, 'old raw activity deleted')
+  assert.equal((await sql(`select count(*)::int c from daily_stats`))[0].c, daily, 'daily summaries kept')
+  assert.equal(out.sql.activity_deleted >= 1, true)
+
+  const admin = await send('POST', '/api/admin/retention', undefined, m1)
+  assert.equal(admin.status, 200, 'an admin session may run it too')
 })

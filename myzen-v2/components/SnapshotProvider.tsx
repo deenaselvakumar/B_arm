@@ -28,7 +28,7 @@ export default function SnapshotProvider({ children }: { children: React.ReactNo
 
   useEffect(() => {
     refresh()
-    const t = setInterval(refresh, 20000)
+    const t = setInterval(() => { if (document.visibilityState === 'visible') refresh() }, 30000)
     return () => clearInterval(t)
   }, [refresh])
 

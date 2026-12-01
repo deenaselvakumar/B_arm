@@ -11,10 +11,15 @@ import {
   LogOut,
   Camera,
   UserPlus,
+  Settings as SettingsIcon,
+  Tags,
+  CalendarDays,
+  Moon,
+  Sun,
   Menu,
   X
 } from 'lucide-react'
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { useSnapshot } from '@/components/SnapshotProvider'
 
 interface SidebarProps {
@@ -34,9 +39,20 @@ export default function Sidebar({ children }: SidebarProps) {
     { name: 'User Detail', href: '/user-detail', icon: Users },
     { name: 'Screenshots', href: '/screenshots', icon: Camera },
     { name: 'Employees', href: '/employees', icon: UserPlus },
+    { name: 'Calendar', href: '/calendar', icon: CalendarDays },
+    { name: 'Productivity Rules', href: '/rules', icon: Tags },
+    { name: 'Settings', href: '/settings', icon: SettingsIcon },
   ]
 
   const { snap } = useSnapshot()
+  const [dark, setDark] = useState(false)
+  useEffect(() => { setDark(document.documentElement.classList.contains('dark')) }, [])
+  const toggleTheme = () => {
+    const next = !dark
+    document.documentElement.classList.toggle('dark', next)
+    try { localStorage.setItem('myzen-theme', next ? 'dark' : 'light') } catch { /* private mode */ }
+    setDark(next)
+  }
 
   const handleLogout = async () => {
     await fetch('/api/logout', { method: 'POST' })
@@ -115,6 +131,14 @@ export default function Sidebar({ children }: SidebarProps) {
                 {snap.mode === 'supabase' ? 'Live: Supabase connected' : 'Demo data (Supabase not configured)'}
               </div>
             )}
+            <button
+              onClick={toggleTheme}
+              aria-pressed={dark}
+              className="flex items-center space-x-3 px-4 py-2 w-full rounded-lg text-gray-700 hover:bg-gray-50 transition-colors"
+            >
+              {dark ? <Sun className="w-5 h-5" /> : <Moon className="w-5 h-5" />}
+              <span className="font-medium">{dark ? 'Light mode' : 'Dark mode'}</span>
+            </button>
             <button
               onClick={handleLogout}
               className="flex items-center space-x-3 px-4 py-3 w-full rounded-lg text-red-600 hover:bg-red-50 transition-colors"

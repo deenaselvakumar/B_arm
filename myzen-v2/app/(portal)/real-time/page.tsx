@@ -1,14 +1,17 @@
 'use client'
 
 import { Activity, Circle, Coffee } from 'lucide-react'
+import { useState } from 'react'
 import { Loading, useSnapshot } from '@/components/SnapshotProvider'
+import { SearchBox, matches } from '@/components/Controls'
 import { fmtMin, initials, istTime, liveState, staff } from '@/lib/derive'
 
 export default function RealTimePage() {
   const { snap, refresh } = useSnapshot()
+  const [q, setQ] = useState('')
   if (!snap) return <Loading />
 
-  const people = staff(snap)
+  const people = staff(snap).filter((e) => matches(q, e.name, e.role, e.department))
   const rows = people.map((e) => {
     const st = liveState(snap, e.id)
     const today = snap.dailyStats.find((r) => r.employee_id === e.id && r.stat_date === snap.today)
@@ -22,10 +25,13 @@ export default function RealTimePage() {
         <div>
           <h1 className="text-3xl font-bold text-gray-900">Real Time</h1>
           <p className="text-gray-600 mt-1">
-            Refreshes every 20s from {snap.mode === 'supabase' ? 'Supabase (agents sync about once a minute)' : 'demo data'}.
+            Refreshes every 30s from {snap.mode === 'supabase' ? 'Supabase (agents sync about once a minute)' : 'demo data'}.
           </p>
         </div>
-        <button onClick={refresh} className="px-4 py-2 text-sm bg-white border border-gray-200 rounded-lg hover:bg-gray-50">Refresh now</button>
+        <div className="flex items-center gap-3">
+          <SearchBox value={q} onChange={setQ} placeholder="Search employee" />
+          <button onClick={refresh} className="px-4 py-2 text-sm bg-white border border-gray-200 rounded-lg hover:bg-gray-50">Refresh now</button>
+        </div>
       </div>
 
       <div className="bg-white rounded-xl shadow-sm border border-gray-200 p-6">
@@ -55,6 +61,8 @@ export default function RealTimePage() {
                     <p className="text-gray-500">State</p>
                     {st.onBreak || presence === 'away' ? (
                       <p className="font-medium text-orange-600 flex items-center gap-1"><Coffee className="w-4 h-4" /> On break</p>
+                    ) : st.lastSession && !st.lastSession.is_active && Date.parse(snap.now) - Date.parse(st.lastSession.end_time ?? st.lastSession.start_time) < 15 * 60000 ? (
+                      <p className="font-medium text-amber-600" data-testid="idle-state">Idle{st.since ? ` (punched in ${istTime(st.since)})` : ''}</p>
                     ) : (
                       <p className="font-medium text-green-700">Working{st.since ? ` since ${istTime(st.since)}` : ''}</p>
                     )}
