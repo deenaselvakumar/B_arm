@@ -16,7 +16,7 @@ An internal productivity suite for B-Arm (India): a **desktop agent** that emplo
 | | Who uses it | What it does |
 |---|---|---|
 | **Desktop agent** (`desktop-agent/`) | Every employee | Compact tray-style window with a live working-time counter. Log in with own credentials. **Punch In / Punch Out, Start / End Break, Log Time** (manual entries), see own timesheet history. Monitors the foreground app and idle time while punched in. Syncs to Supabase. |
-| **Web portal** (this folder) | Managers only | Dashboard, Real Time, Reports (with CSV download), User Detail (Overview, Attendance, Productivity, Apps & URLs, Performance Summary, Timesheet, Settings). **Employees do not need the website; punching is desktop-only.** |
+| **Web portal** (this folder) | Managers only | Dashboard (with a live Today card and late/early flags), Real Time, Reports (attendance, timesheet, productivity, apps; CSV and Excel), User Detail (weekly trend, attendance calendar, timesheet with overtime), Screenshots (with an audit log), Employees (with consent status), Calendar (holidays and leave), Productivity Rules, Settings (retention, screenshots, shifts; org-level values admin-only), dark mode. **Employees do not need the website; punching is desktop-only.** |
 | **Supabase** (`supabase/`) | - | Shared database. `schema.sql` creates it, `seed.sql` loads sample data. |
 
 ## The flow
@@ -56,9 +56,13 @@ Sample data: Chandru P and Deena Selvakumar for Oct 2026 are seeded from the two
 ## Tests
 
 ```bash
-cd desktop-agent && npm test       # 17 agent tests
-cd .. && npm run build && npm run e2e   # portal + agent + real SQL, incl. manager scoping and screenshots (passes on Node 18, 20, 22)
+cd desktop-agent && npm test       # 34 agent tests (sync, consent gating, compression/blur, idle, offline backoff, screenshots)
+cd .. && npm test                  # 10 tests: shift/late/early/overtime rules, XLSX writer, and migration 002 (Node 22+ for the .ts imports)
+npm run check:schema               # schema.sql must equal migrations 001 + 002
+npm run build && npm run e2e       # 17 end-to-end tests: built portal + real agent core + the real SQL in PGlite
 ```
+
+The e2e suite covers manager login and mapping, onboarding, agent login/punch/break/sync, screenshots with consent, blur, audit logging, settings (admin-only), rules, calendar/leave, and the retention route. PGlite is an in-process Postgres behind a small PostgREST/Storage test double; it is **not** a real Supabase project (see *Known limitations*).
 
 ## Run the portal locally
 
@@ -72,8 +76,8 @@ npm run build && npm start
 
 ## Connect Supabase
 
-1. In a Supabase project, open **SQL editor** and run, in order:
-   1. [`supabase/schema.sql`](supabase/schema.sql): tables, RLS, the `agent_*` functions. Safe to re-run.
+1. In a Supabase project, open **SQL editor** and run, in order (for a project that already has the v1 schema see *Upgrading an existing project* below instead):
+   1. [`supabase/schema.sql`](supabase/schema.sql): tables, RLS, the `agent_*` functions, plus everything from migration 002. Safe to re-run. It is generated from `supabase/migrations/001_initial.sql` + `002_screenshots_retention.sql` by `npm run build:schema`.
    2. [`supabase/seed.sql`](supabase/seed.sql): sample data. **Skip this for a real rollout** and add your real employees instead (see below).
 2. Project Settings → API: copy the URL, the `anon` key and the `service_role` key.
 3. Portal: copy `.env.example` to `.env.local` and fill in `NEXT_PUBLIC_SUPABASE_URL`, `SUPABASE_SERVICE_ROLE_KEY` and a random `SESSION_SECRET`. Restart. The sidebar badge should read **Live**.
@@ -85,6 +89,7 @@ npm run build && npm start
 | `NEXT_PUBLIC_SUPABASE_ANON_KEY` | agent (as `SUPABASE_ANON_KEY` also accepted) | Public key; safe on PCs because all tables are locked by RLS and the agent only calls token-checked functions |
 | `SUPABASE_SERVICE_ROLE_KEY` | portal server only | Bypasses RLS. Never commit, never ship to browsers or PCs |
 | `SESSION_SECRET` | portal | Signs the manager session cookie. Falls back to the service-role key, then to a public demo constant, so set it |
+| `CRON_SECRET` | portal server only | Shared secret for `POST /api/admin/retention` (header `x-cron-secret`) so a scheduler can run retention without a manager session. Unset = only an admin session can call it |
 | `MYZEN_PORTAL_URL` | agent | Base URL of the portal (e.g. `https://myzen.example.com`) that PCs can reach. Needed only to **upload screenshot images**; without it screenshots stay local and only metadata syncs |
 
 ### Adding employees (new login) and mapping them to a manager
@@ -118,6 +123,98 @@ select set_employee_password('someone@barm.in', 'new-strong-password');
 - **Known limit:** timestamps come from the employee's PC clock and are trusted. An employee with admin rights can alter the clock or the local file. This is an honest-effort internal tool, not tamper-proof.
 - The portal's manager session is an HMAC-signed, HttpOnly cookie (8 h). Login is rate limited per IP in memory (resets on restart; per-instance).
 
+## Upgrading an existing project (migration 002)
+
+For a Supabase project that already has the v1 `schema.sql` (and optionally `seed.sql`) applied, such as `ecyelnymnvmqldkbdkyr`:
+
+1. **Back up** (Dashboard > Database > Backups, or `pg_dump`). The migration is additive and idempotent and keeps all existing data, but back up anyway.
+2. In the **SQL editor** paste and run [`supabase/migrations/002_screenshots_retention.sql`](supabase/migrations/002_screenshots_retention.sql). Safe to re-run. You do **not** need to re-run `schema.sql` or `seed.sql`. It: adds columns (`employees.is_admin`, `shift_start`, `shift_end`, `screenshots.size_bytes`), the tables `monitoring_consents`, `screenshot_views`, `holidays`, `leaves`, indexes, new `system_config` keys (only inserted if missing, existing values are never overwritten), AI apps as productive rules, the new functions, and re-defines `agent_login` / `agent_sync` (consent gate, config, batching).
+   - It marks the **first manager that has `manager@barm.in`** admin, only if no admin exists yet. To pick someone else: `update employees set is_admin = true where email = 'you@barm.in';`
+   - `idle_threshold_seconds` moves from 120 to 300 only if it is still at the old default.
+   - If `pg_cron` is available the daily job `myzen-retention` (03:00 IST) is scheduled automatically. If not (Dashboard > Database > Extensions > enable `pg_cron`), re-run the file after enabling it, or use the portal route / script below. The migration never fails because of it.
+3. On the portal host set **`CRON_SECRET`** (any long random string) and redeploy/restart the portal (needs the new build).
+4. Schedule the Storage cleanup (see *Retention*), for example a daily call to `/api/admin/retention`.
+5. Rebuild and redistribute the **desktop agent**. Employees will see the consent screen at next login and screenshots stay paused until they accept. Existing agent tokens keep working.
+6. Open the portal as `manager@barm.in` > **Settings** to check the values (screenshot interval, quality, blur, retention, shifts).
+
+Optional demo rows (holidays, 3 sample consents, leaves) are only in `seed.sql`; they are not added by the migration.
+
+## Retention
+
+| What | Setting (`system_config`) | Default | Removed by |
+|---|---|---|---|
+| Screenshot images + rows | `screenshot_retention_days` | 30 | portal route / script (images **and** rows) |
+| Screenshot rows with no image | same | 30 | SQL `run_retention()` (pg_cron) |
+| Raw activity (`activity_sessions`) | `activity_retention_days` | 90 | SQL `run_retention()` |
+| Expired agent tokens, old login failures | | | SQL `run_retention()` |
+
+Kept forever: punches, breaks, `daily_stats` (daily summaries), `timesheet_entries`, consents and the screenshot audit log.
+
+SQL cannot reliably delete Storage files, so retention has two halves, and the deletion order is **objects first, then rows** (a failure leaves rows so the next run retries):
+
+- **SQL + pg_cron:** `select run_retention();` deletes old activity, image-less screenshot rows and stale tokens. It is scheduled as job `myzen-retention` at 21:30 UTC when `pg_cron` exists. It is callable only with the service-role key, never by the agent's public key.
+- **Portal route (recommended, does everything):**
+
+  ```bash
+  curl -X POST -H "x-cron-secret: $CRON_SECRET" https://<your-portal>/api/admin/retention
+  ```
+
+  Run it daily from any scheduler (Vercel Cron, GitHub Actions, a server crontab). An admin can also press **Run retention now** on the Settings page. Returns counts of deleted images/rows.
+- **Script fallback (server/CI only, service-role key):**
+
+  ```bash
+  NEXT_PUBLIC_SUPABASE_URL=https://xxx.supabase.co SUPABASE_SERVICE_ROLE_KEY=... npm run purge:retention -- --dry-run
+  NEXT_PUBLIC_SUPABASE_URL=... SUPABASE_SERVICE_ROLE_KEY=... npm run purge:retention
+  ```
+
+## Consent
+
+On first login, or when `monitoring_policy_version` changes, the agent shows a consent screen (what is and is not collected, screenshots, who sees them, retention). Acceptance is stored in `monitoring_consents` (employee, policy version, time, device) through the token RPC `agent_accept_consent`. Until the employee accepts the current version the agent refuses to punch in, and the server ignores screenshot rows and refuses image uploads (`has_current_consent`). Raising the version (Settings, admin only, "Require everyone to re-accept the monitoring notice") stops tracking on every PC at its next config refresh until they re-accept. Managers see consent status for their team on **Employees**.
+
+## Settings and admin
+
+**Settings** (portal sidebar) shows screenshots (enabled, teams, interval, quality, max width, blur, blur teams), retention days, shift defaults, idle threshold and policy version. Everyone who is a manager can read; only `employees.is_admin = true` can save (checked on the server on every request; values are validated). `manager@barm.in` is the seeded admin. A storage estimate updates as you change the interval and retention.
+
+## Shifts, late/early, overtime, leave
+
+- Shift default **09:00-18:00 IST**, grace **10 min** (Settings: `shift_start`, `shift_end`, `grace_minutes`; per-employee override in `employees.shift_start/shift_end`).
+- **Late**: first punch-in of the day after start + grace. **Early out**: last punch-out of a finished day before end - grace. **Overtime**: worked time (punched in minus breaks; manual Log Time entries are not counted) beyond the shift length (end - start). Open days are never flagged early and carry no overtime yet.
+- Flags appear on the Dashboard (today and last 7 days), the attendance report, and User Detail.
+- **Calendar** page: managers add org-wide holidays and mark leave for their own employees (ranges, Sundays skipped, max 31 days). The attendance report shows Holiday/Leave instead of Absent. Sundays are week-offs.
+
+## Scale for ~50 employees
+
+- New indexes: screenshots by (employee, created/captured), sessions by start (and employee+start), punches and breaks by time, employees by status (plus the existing employee+date indexes).
+- Dashboard queries use date windows (62 days for daily data, 14 days for activity). Activity comes from the `portal_activity` RPC as per-day/app roll-ups, so the 1000-row API pages are not exhausted by raw sessions.
+- The agent syncs in batches (`agent_sync` inserts rows set-based) and backs off exponentially when offline (30 s doubling to 5 min, `SYNC_MAX_BACKOFF_SECONDS`).
+- **Storage estimate** (screenshots, 10-minute interval, ~80 KB each): 50 employees x 8 h x 6/h = 2,400 images/day = **~190 MB/day, ~5.6 GB for 30 days**. Halve it at a 20-minute interval; Settings shows the number for your values. Supabase Free (1 GB) will not hold this; Pro includes 100 GB.
+- **Database estimate**: roughly 300 activity logs per employee per day at ~220 bytes = ~3.3 MB/day for 50 people, **~1.35 M rows / ~300 MB at 90 days**, a flat line once retention runs. Punches, daily stats and timesheets add well under 1 MB/day.
+
+## New environment variables
+
+| Variable | Where | Default | Meaning |
+|---|---|---|---|
+| `CRON_SECRET` | portal | unset | Authorises `POST /api/admin/retention` for schedulers |
+| `SCREENSHOT_QUALITY` | agent | org setting (60) | JPEG quality; the env value overrides the org setting on that PC |
+| `SCREENSHOT_MAX_WIDTH` | agent | org setting (1280) | Max width in px; overrides the org setting on that PC |
+| `SCREENSHOT_MAX_KB` | agent | 80 | Size target per image |
+| `SCREENSHOT_BLUR` | agent | false | Blur on the PC (cannot weaken an org-level requirement) |
+| `IDLE_THRESHOLD_SECONDS` | agent | 300 | No input for this long counts as idle and triggers "Are you still working?" (live mode: `system_config.idle_threshold_seconds` wins) |
+| `AUTO_START` | agent | true when packaged | Start with Windows/macOS login (minimised to tray); `false` disables; also a toggle in agent Settings |
+| `SYNC_MAX_BACKOFF_SECONDS` | agent | 300 | Longest wait between retries when offline |
+| `CONFIG_REFRESH_SECONDS` | agent | 600 | How often the agent re-reads org config (policy version, intervals, rules) |
+| `MONITORING_POLICY_VERSION` | agent (demo mode) | 1 | Policy version in demo mode; live mode uses `system_config` |
+
+Portal-side settings are in the database (Settings page), not env vars.
+
+## Features added in this round
+
+Idle detection with prompt; late/early flags; CSV + Excel export on every report; leave/holiday calendar; "Today" card; productivity rules editor (`/rules`, ChatGPT, Claude, Cursor, Copilot, Gemini, Perplexity and Windsurf are productive by default, manager rows override); agent auto-start and offline queue/reconnect; overtime; search + date-range filters on list pages and a dark-mode toggle; weekly productivity trend on User Detail; plus screenshot compression, blur, consent, retention, audit and the admin Settings page above.
+
+## Bugs found and fixed in this round
+
+See the pull request description for the full list (dashboard tooltip hard-coded "Oct", attendance counted today as absent before punch-in, the 30,000-row snapshot cap would truncate at 50 employees, idle time credited to the previous app, a clock-dependent sync test, the Employees table being squeezed by the add form on laptop widths, and test-double date serialisation).
+
 ## Exposing the portal with ngrok
 
 If "grok" in the request meant **ngrok**, this is how to share the portal (not tested here: the sandbox has no ngrok binary or authtoken):
@@ -148,28 +245,36 @@ update system_config set config_value = '10' where config_key = 'screenshot_inte
 
 Then set `ENABLE_SCREENSHOTS=true` and `MYZEN_PORTAL_URL=...` in the agent's `.env`. To switch off: set `screenshots_enabled` back to `false`; the agents stop capturing at their next login/restart and the server immediately refuses uploads and ignores metadata.
 
-**Not implemented (do before real use):** blur/redaction (`blurred` is always false), an employee notice/consent record, automatic retention/deletion of stored images (delete rows and bucket objects yourself), per-view audit log, and real-capture testing on Windows/macOS (`screenshot-desktop` was not exercised; tests use a fake capturer). Images pass through the portal server on upload, so run it behind HTTPS. Upload also needs the PC to reach the portal; until then the image waits on the PC (7 days max).
+**Gates.** A screenshot is taken, uploaded or accepted only if all of these hold: agent `ENABLE_SCREENSHOTS=true`, `screenshots_enabled='true'`, the employee's team is allowed, **and the employee has accepted the current monitoring policy** (see *Consent*). `agent_sync` and the upload route both re-check on the server.
+
+**Compression.** The agent downscales to at most `SCREENSHOT_MAX_WIDTH` (default 1280 px), encodes JPEG at `SCREENSHOT_QUALITY` (default 60) and, if the file is over `SCREENSHOT_MAX_KB` (default 80), lowers quality in steps (down to 30) and then width (down to 320 px) until it fits. Org defaults live in `system_config` (`screenshot_quality`, `screenshot_max_width`) and are sent to agents at login and every 10 minutes. Non-images are refused (fail closed).
+
+**Blur.** `screenshot_blur = 'on'` blurs every image on the PC before upload; `screenshot_blur_teams` (JSON array, `*` = all) blurs for listed departments only. The agent's `SCREENSHOT_BLUR=true` can add blur but never weaken the org setting. The upload route returns 409 if blur is required and the image is not marked blurred (`X-Blurred: 1`), and stores the `blurred` flag.
+
+**Audit log.** Every time a manager's browser loads a thumbnail or opens a screenshot full-size, the image route writes a row to `screenshot_views` (manager, screenshot, time, `list` or `open`) *before* it serves the bytes; if logging fails the image is not served. Rows have no foreign key, so the audit survives retention deletes. The Screenshots page shows the manager their **own** views (`GET /api/audit`); nobody can read another manager's log through the portal.
+
+Still not exercised here: real capture on Windows/macOS (`screenshot-desktop`; tests use a fake capturer) and Supabase's real Storage service. Images pass through the portal server on upload, so run it behind HTTPS. If the PC cannot reach the portal the image waits locally (7 days max).
 
 ## Reports
 
-Reports page: Summary, Monthly Attendance, Productivity, Apps/URLs. Each has a preview table and a client-side CSV download (cells starting with `=`, `+`, `-`, `@` are neutralised against spreadsheet formula injection). Analytics is a placeholder page.
+Reports page: Summary, Attendance, Timesheet, Productivity, Apps & URLs, each with a date range (presets), a search box, and **CSV and Excel (.xlsx)** download of exactly what is on screen. CSV cells starting with `=`, `+`, `-`, `@` are neutralised; the .xlsx writer stores everything as text/number cells and never writes formulas. Attendance shows Present / Absent / Holiday / Leave / week-off (Sunday), late and early-out flags, and overtime. Today without a punch-in is not counted absent yet. Analytics is a placeholder page.
 
 ## Privacy
 
 - **No keystroke content, ever.** The agent reads the foreground app name, the site host (not path or query), and the OS idle timer (seconds since last input). Window titles are discarded.
 - Monitoring happens only while punched in and not on break.
-- **Screenshots are OFF** and require three independent opt-ins (see *Screenshots* above). When enabled, the agent captures on an interval while punched in (never on break); images go to a private bucket and only the employee's own mapped manager can view them. Blur/redaction, consent records and automatic retention are **not implemented**: get legal sign-off and tell employees before enabling for real use.
+- **Screenshots are OFF by default** and need the org switch, the team allowlist, the agent flag and a recorded employee consent (see *Screenshots*). Images are compressed, optionally blurred on the PC, stored in a private bucket, deleted after `screenshot_retention_days`, and every manager view is audit-logged.
+- Raw per-app activity is deleted after `activity_retention_days` (default 90); daily summaries, punches and timesheets are kept.
 - Employees should be told what is collected. Check local labour/privacy requirements (e.g. India's DPDP Act) before rollout.
 
 ## Known limitations and next steps
 
-- Portal live mode loads the last 62 days of attendance/stats and the last 7 days of app sessions. Larger orgs need server-side aggregation (SQL views) and pagination.
-- Managers are scoped by a single `manager_id` per employee (no teams of managers, no admin who sees all, no delegation). No password-reset UI and no audit log.
-- The portal filters with `employee_id in (...)`; beyond a few hundred employees per manager this should become a SQL view or RPC.
-- Productivity rules are rows in `app_category_rules` (editable in SQL; no UI yet). The Settings tab is read-only.
-- Real-time = polling (20 s), not Supabase Realtime.
+- Portal live mode loads 62 days of attendance/stats and 14 days of activity, the latter pre-aggregated in SQL (`portal_activity`: one row per employee/day/app/site instead of raw sessions), so a 50-person snapshot stays small. The dashboard polls every 30 s while the tab is visible.
+- Managers are scoped by a single `manager_id` per employee. The `is_admin` flag only gates org-level settings and the retention button; admins do not see other managers' employees. No password-reset UI.
+- Per-employee shift overrides are DB-only (`employees.shift_start` / `shift_end`); the org default is on the Settings page.
+- Real-time = polling, not Supabase Realtime.
 - **Not yet verified against a real Supabase project.** `npm run e2e` runs the real SQL in an in-process Postgres (PGlite) behind a small PostgREST/Storage test double, with the built portal and the real agent core. It does not exercise Supabase's real Storage service, Auth or RLS-with-JWT, so run the schema in a scratch project first.
-- Next: manager UI for rules, device-bound agent tokens, server-side time validation, screenshot blur + consent + retention.
+- Next: device-bound agent tokens, server-side time validation, a password-reset UI, real-device testing of capture, idle prompt and auto-start on Windows.
 
 ## Layout
 
@@ -180,6 +285,9 @@ lib/                 data.server.ts (Supabase or demo), derive.ts (metrics), ses
 middleware.ts        redirects unauthenticated users to the login page
 supabase/            schema.sql, seed.sql, data/*.csv
 scripts/generate-seed.mjs   rebuilds seed.sql + demoData.json from the CSVs (npm run seed)
+scripts/build-schema.mjs    builds schema.sql from supabase/migrations (npm run build:schema / check:schema)
+scripts/purge-retention.mjs retention fallback (service role; deletes Storage objects + rows)
+supabase/migrations/        001_initial.sql (v1 schema), 002_screenshots_retention.sql (this round, idempotent)
 tests/               e2e test (npm run e2e) + PGlite-backed Supabase test double
 desktop-agent/       Electron/Node agent + tests
 ```

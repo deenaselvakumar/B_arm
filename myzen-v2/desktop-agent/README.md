@@ -30,7 +30,7 @@ Without Electron (servers, CI, trying it on Linux/WSL):
 ```bash
 npm run simulate            # fake activity, 6-20 s phases; open http://127.0.0.1:3001/ui
 npm run start:headless      # real window/idle sampling, no Electron
-npm test                    # 17 tests; verified on Node 18, 20 and 22, incl. real sync against schema.sql in an in-process Postgres
+npm test                    # 34 tests (sync, consent gating, compression/blur, idle, offline backoff); incl. real sync against schema.sql in an in-process Postgres
 ```
 
 Demo mode (no Supabase vars): log in with `deena.s@barm.in`, `chandru.p@barm.in`, `arun.k@barm.in`, `priya.s@barm.in`, `vikram.s@barm.in`, `meera.n@barm.in` or the new hire `riya.menon@barm.in` and any password. With the Supabase seed the passwords are `myzen123` (Riya: `Welcome@123`); new employees are added by a manager (portal **Employees** page) or with `add_employee(...)` in SQL. Data never leaves the PC.
@@ -54,7 +54,7 @@ Live mode: set `SUPABASE_URL` and `SUPABASE_ANON_KEY` (the **anon** key only; ne
 |---|---|
 | Foreground app name | Keystrokes or any typed text |
 | Site host (e.g. `github.com`), only where the OS API provides it | URL path/query, window titles, page content |
-| Seconds since last input (OS idle timer; idle after 120 s) | Mouse movement content, clipboard |
+| Seconds since last input (OS idle timer; idle after 5 min by default) | Mouse movement content, clipboard |
 | Punch, break, manual time entries | Anything while punched out or on break |
 
 Productivity % = productive active time / online (tracked) time. Rules come from the `app_category_rules` table at login (built-in defaults in demo mode).
@@ -87,7 +87,18 @@ When enabled, the agent captures one screenshot per interval (`SCREENSHOT_INTERV
 ENABLE_SCREENSHOTS=true SCREENSHOT_TEAMS='*' SCREENSHOT_INTERVAL_MINUTES=1 npm run simulate
 ```
 
-**Not implemented, so do not enable for real use yet:** blur/redaction, an employee notice/consent record, and automatic retention of stored images. Real capture uses the optional `screenshot-desktop` package, which was not exercised here (tests inject a fake capturer). See the top-level README for the manager side.
+**Fourth gate: consent.** Even with everything above on, nothing is captured until the employee has accepted the current monitoring policy (the agent shows a consent screen at first login and whenever `monitoring_policy_version` changes; the acceptance is recorded in `monitoring_consents`). The server also ignores/refuses screenshots without it.
+
+**Compression and blur.** Every image is downscaled to `SCREENSHOT_MAX_WIDTH` (1280), encoded as JPEG at `SCREENSHOT_QUALITY` (60) and shrunk further until it is at most `SCREENSHOT_MAX_KB` (80 KB). If the org (`screenshot_blur`, `screenshot_blur_teams`) requires blur, or `SCREENSHOT_BLUR=true`, the image is blurred on the PC **before** it is saved or uploaded. If an image cannot be decoded the agent drops it rather than uploading it raw.
+
+Real capture uses the optional `screenshot-desktop` package, which was not exercised here (tests inject a fake capturer). See the top-level README for retention, audit and the manager side.
+
+## Consent, idle, offline and auto-start
+
+- **Consent:** first login shows a full-screen notice (what is collected, screenshots, who can see them, retention). **Accept** records it; punch in is blocked until then. A policy bump (admin) stops tracking at the next config refresh and asks again.
+- **Idle:** with no keyboard/mouse input for `IDLE_THRESHOLD_SECONDS` (default 5 min) the time is counted as idle, not credited to the last app (it is back-dated to when input stopped), and the window asks **"Are you still working?"**. **Yes, I am working** (or a system notification click) dismisses the prompt; the idle stretch stays recorded as idle, and active time resumes as soon as there is input again. The portal shows the state as Idle on Real Time, and idle hours in reports.
+- **Offline:** everything is queued locally. When sync fails the agent backs off 30 s, 60 s, ... up to `SYNC_MAX_BACKOFF_SECONDS` (5 min), then reconnects and flushes automatically; the window shows how many items are waiting. Org config (rules, intervals, policy) is re-read every `CONFIG_REFRESH_SECONDS` (10 min).
+- **Auto-start:** an installed build on Windows (and macOS) registers itself to start at login, minimised to the tray. `AUTO_START=false` disables it; the employee can toggle it under Settings. Not tested on a real Windows login here: it uses Electron's `setLoginItemSettings`, which the sandbox cannot exercise.
 
 ## Security notes
 

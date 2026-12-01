@@ -60,8 +60,8 @@ export default function EmployeesPage() {
         <p className="text-sm text-gray-600 pb-2" data-testid="consent-summary">{accepted} of {all.length} have accepted monitoring policy v{snap.config.policyVersion}. No screenshots are taken for anyone who has not.</p>
       </div>
 
-      <div className="grid lg:grid-cols-3 gap-6">
-        <div className="lg:col-span-2 bg-white rounded-xl shadow-sm border border-gray-200 overflow-x-auto">
+      <div className="grid xl:grid-cols-3 gap-6">
+        <div className="xl:col-span-2 bg-white rounded-xl shadow-sm border border-gray-200 overflow-x-auto">
           <table className="w-full text-sm">
             <thead><tr className="text-left text-gray-500 border-b"><th className="p-3">Name</th><th className="p-3">Email</th><th className="p-3">Team</th><th className="p-3">Role</th><th className="p-3">Shift (IST)</th><th className="p-3">Monitoring consent</th><th className="p-3">Now</th></tr></thead>
             <tbody>
