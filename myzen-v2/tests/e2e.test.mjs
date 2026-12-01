@@ -7,7 +7,7 @@ import { createRequire } from 'node:module'
 import { startShim, SERVICE_KEY, ANON_KEY } from './pg-shim.mjs'
 
 const require = createRequire(import.meta.url)
-const { makeCore } = require('../desktop-agent/test/helpers.js')
+const { makeCore, run } = require('../desktop-agent/test/helpers.js')
 
 const PORTAL = 'http://127.0.0.1:3200'
 const PNG = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==', 'base64')
@@ -402,4 +402,70 @@ test('retention: portal route deletes expired images and rows; protected by sess
 
   const admin = await send('POST', '/api/admin/retention', undefined, m1)
   assert.equal(admin.status, 200, 'an admin session may run it too')
+})
+
+test('buckets: the agent syncs 5-minute buckets, the portal serves them to the mapped manager only, the day % derives from them, retention removes old ones', async () => {
+  let t = Date.now() - 30 * MIN
+  const clock = () => t
+  clock.advance = (ms) => { t += ms }
+  const { core, source } = makeCore({ now: clock, settings: { supabaseUrl: shim.url, supabaseAnonKey: ANON_KEY, portalUrl: PORTAL } })
+  await core.login('priya.s@barm.in', 'myzen123')
+  assert.ok(core.store.session.rules.some((r) => r.type === 'title' && /youtube/i.test(r.pattern)), 'title rules from migration 003 reach the agent')
+  source.getInput = () => ({ keys: 30, clicks: 5, scroll: 0, moveSecs: 3 })
+  core.punch('in')
+  await core.monitor.tick()
+  source.win = { app: 'Visual Studio Code', exe: 'Code.exe', title: 'app.ts' }
+  await run(core, clock, 10 * MIN)
+  source.win = { app: 'Windows Explorer', exe: 'explorer.exe', title: 'Downloads' } // unproductive by name
+  await run(core, clock, 5 * MIN)
+  source.win = { app: 'Google Chrome', exe: 'chrome.exe', title: 'Funny cats - YouTube - Google Chrome' } // title rule beats chrome.exe
+  await run(core, clock, 5 * MIN)
+  core.punch('out')
+  const r = await core.syncNow()
+  assert.ok(r.ok, JSON.stringify(r))
+  assert.equal(core.pendingCount?.() ?? 0, 0)
+
+  const emp = (await sql(`select id from employees where email = 'priya.s@barm.in'`))[0].id
+  const b = (await sql(`select count(*)::int n, sum(keystrokes)::int keys, sum(mouse_events)::int mouse, sum(productive_seconds)::int prod, sum(unproductive_seconds)::int unprod, sum(active_seconds)::int active from activity_buckets where employee_id = '${emp}' and bucket_start > now() - interval '2 days'`))[0]
+  assert.ok(b.n >= 4 && b.n <= 6, `buckets ${b.n}`)
+  assert.ok(Math.abs(b.prod - 600) <= 15, `productive seconds ${b.prod}`)
+  assert.ok(Math.abs(b.unprod - 600) <= 15, `unproductive seconds ${b.unprod} (Explorer by process name, Chrome by YouTube title)`)
+  assert.ok(b.keys > 3000 && b.mouse > 500, 'counts, not content')
+  const cols = (await sql(`select column_name from information_schema.columns where table_name = 'activity_buckets'`)).map((x) => x.column_name)
+  assert.ok(!cols.some((c) => /title|key_?code|content/i.test(c)), `no column could hold window titles or key contents: ${cols}`)
+  const todayIst = new Date().toLocaleDateString('en-CA', { timeZone: 'Asia/Kolkata' })
+  const day = (await sql(`select * from daily_stats where employee_id = '${emp}' and stat_date = '${todayIst}'`))[0]
+  assert.ok(Math.abs(Number(day.bucket_minutes) - 20) < 1.5, `bucket minutes ${day.bucket_minutes}`)
+  assert.ok(Math.abs(Number(day.productivity_percentage) - 50) < 3, `day productivity ${day.productivity_percentage} (10 of 20 minutes productive, full activity)`)
+  assert.equal(Math.round(Number(day.score_minutes) / Number(day.bucket_minutes) * 100), Math.round(Number(day.productivity_percentage)))
+
+  const m1 = (await portalLogin('manager@barm.in', 'myzen123')).cookie
+  const m2 = (await portalLogin('manager2@barm.in', 'myzen123')).cookie
+  const apiRes = await get(`/api/buckets?employee=${emp}&from=${todayIst}`, m1)
+  const apiText = await apiRes.text()
+  assert.equal(apiRes.status, 200, apiText.slice(0, 300))
+  const api = JSON.parse(apiText)
+  assert.equal(api.buckets.length, b.n)
+  assert.ok(Math.abs(api.summary.pct - Number(day.productivity_percentage)) < 0.5, 'timeline summary equals the stored daily %')
+  assert.ok(api.buckets.every((x) => x.employee_id === emp && typeof x.score === 'number' && x.app_seconds))
+  assert.ok(api.buckets.some((x) => x.app_seconds['Windows Explorer'] > 0))
+  const snap = await (await get('/api/snapshot', m1)).json()
+  assert.ok(snap.dailyStats.some((s) => s.employee_id === emp && s.stat_date === todayIst && Number(s.bucket_minutes) > 15 && s.keystrokes > 0), 'snapshot carries the bucket-derived daily stats')
+
+  assert.equal((await get(`/api/buckets?employee=${emp}&from=${todayIst}`, m2)).status, 403, 'a manager the employee is not mapped to')
+  assert.equal((await get(`/api/buckets?employee=${emp}&from=${todayIst}`)).status, 401)
+  assert.equal((await get(`/api/buckets?employee=${emp}`, m1)).status, 400)
+  assert.equal((await get(`/api/buckets?from=${todayIst}`, m1)).status, 400)
+  assert.equal((await get(`/api/buckets?employee=${emp}&from=2026-01-01&to=2026-03-01`, m1)).status, 400, 'at most 14 days')
+  assert.equal((await get(`/api/buckets?employee=${emp}&from=${todayIst}`, m1).then((x) => x.headers.get('cache-control'))), 'no-store')
+
+  // an old bucket is removed by the retention sweep, a recent one stays
+  await sql(`insert into activity_buckets (employee_id, bucket_start, active_seconds, keystrokes, score) values ('${emp}', date_trunc('hour', now() - interval '150 days'), 100, 5, 50)`)
+  const before = (await sql(`select count(*)::int c from activity_buckets where employee_id = '${emp}'`))[0].c
+  assert.ok(before > b.n, 'the seeded demo-day buckets are still there')
+  const run1 = await fetch(`${PORTAL}/api/admin/retention`, { method: 'POST', headers: { 'x-cron-secret': 'cron-e2e-secret' } })
+  const out = await run1.json()
+  assert.equal(run1.status, 200, JSON.stringify(out))
+  assert.equal(out.sql.buckets_deleted, 1)
+  assert.equal((await sql(`select count(*)::int c from activity_buckets where employee_id = '${emp}'`))[0].c, before - 1)
 })

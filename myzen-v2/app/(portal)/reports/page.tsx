@@ -6,7 +6,7 @@ import { Loading, useSnapshot } from '@/components/SnapshotProvider'
 import { DateRange, ExportButtons, SearchBox, matches } from '@/components/Controls'
 import { downloadRows, type ExportFormat } from '@/lib/export'
 import {
-  addDays, appUsage, attendanceCells, attendanceTotals, buildTimesheet, dateRange, istTime, shiftOf, staff,
+  addDays, appUsage, attendanceCells, attendanceTotals, buildTimesheet, dateRange, istTime, prodPctOf, shiftOf, staff,
 } from '@/lib/derive'
 import { dayFlags } from '@/lib/shift'
 import type { Snapshot } from '@/lib/types'
@@ -18,6 +18,8 @@ type Table = { title: string; file: string; head: string[]; rows: Cell[][]; note
 
 const hours = (m: number) => +(m / 60).toFixed(2)
 
+const PRODUCTIVITY_NOTE = 'Productivity % = time-weighted average of 5-minute bucket scores. Bucket score = app weight (productive 1, neutral 0.5, unproductive 0) x time share x activity (keystrokes + mouse events per minute, full at 15); a bucket with no input is idle and scores 0. Days recorded before buckets existed use productive time / online time. Only counts of keystrokes and mouse events are stored, never what was typed.'
+
 function build(snap: Snapshot, kind: Report, from: string, to: string, q: string): Table {
   const people = staff(snap).filter((e) => matches(q, e.name, e.email, e.department, e.role))
   const range = `${from} to ${to}`
@@ -27,11 +29,12 @@ function build(snap: Snapshot, kind: Report, from: string, to: string, q: string
   if (kind === 'summary') {
     return {
       title: `Summary Report (${range})`, file: `summary_${from}_${to}`,
-      head: ['Employee', 'Present Days', 'Online (h)', 'Active (h)', 'Productive (h)', 'Idle (h)', 'Productivity %'],
+      head: ['Employee', 'Present Days', 'Online (h)', 'Active (h)', 'Productive (h)', 'Idle (h)', 'Productivity %', 'Keystrokes', 'Mouse events'],
+      note: PRODUCTIVITY_NOTE,
       rows: people.map((e) => {
         const r = snap.dailyStats.filter((x) => x.employee_id === e.id && x.present && x.stat_date >= from && x.stat_date <= to)
         const sum = (k: 'online_minutes' | 'active_minutes' | 'productive_minutes' | 'idle_minutes') => r.reduce((a, x) => a + x[k], 0)
-        return [e.name, r.length, hours(sum('online_minutes')), hours(sum('active_minutes')), hours(sum('productive_minutes')), hours(sum('idle_minutes')), sum('online_minutes') ? +((sum('productive_minutes') / sum('online_minutes')) * 100).toFixed(2) : 0]
+        return [e.name, r.length, hours(sum('online_minutes')), hours(sum('active_minutes')), hours(sum('productive_minutes')), hours(sum('idle_minutes')), +prodPctOf(r).toFixed(2), r.reduce((a, x) => a + (x.keystrokes ?? 0), 0), r.reduce((a, x) => a + (x.mouse_events ?? 0), 0)]
       }),
     }
   }
@@ -59,10 +62,11 @@ function build(snap: Snapshot, kind: Report, from: string, to: string, q: string
   if (kind === 'productivity') {
     return {
       title: `Productivity Report (${range}, daily)`, file: `productivity_${from}_${to}`,
-      head: ['Employee', 'Date', 'Online (h)', 'Active (h)', 'Productive (h)', 'Idle (h)', 'Productivity %'],
+      head: ['Employee', 'Date', 'Online (h)', 'Active (h)', 'Productive (h)', 'Idle (h)', 'Productivity %', 'Keystrokes', 'Mouse events'],
+      note: PRODUCTIVITY_NOTE,
       rows: snap.dailyStats.filter((r) => names.has(r.employee_id) && r.present && r.stat_date >= from && r.stat_date <= to)
         .sort((a, b) => a.stat_date.localeCompare(b.stat_date) || names.get(a.employee_id)!.localeCompare(names.get(b.employee_id)!))
-        .map((r) => [names.get(r.employee_id)!, r.stat_date, hours(r.online_minutes), hours(r.active_minutes), hours(r.productive_minutes), hours(r.idle_minutes), +Number(r.productivity_percentage).toFixed(2)]),
+        .map((r) => [names.get(r.employee_id)!, r.stat_date, hours(r.online_minutes), hours(r.active_minutes), hours(r.productive_minutes), hours(r.idle_minutes), +Number(r.productivity_percentage).toFixed(2), r.keystrokes ?? 0, r.mouse_events ?? 0]),
     }
   }
 

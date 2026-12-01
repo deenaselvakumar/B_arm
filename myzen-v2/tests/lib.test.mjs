@@ -53,3 +53,62 @@ test('xlsx: valid zip with sheet data, bold header, and no executable formulas',
   assert.match(sheet, /<t xml:space="preserve">=HYPERLINK/, 'formula-looking text is stored as plain text')
   assert.match(strFromU8(files['xl/workbook.xml']), /name="Report"/)
 })
+
+// ------------------------------------------------------------------------------------------------ scoring
+import { readFileSync } from 'node:fs'
+import { scoreParts, summarizeBuckets, bucketsFromSessions, prodPctOf, scoreBand, topApps, BUCKET_MS } from '../lib/scoring.ts'
+
+const vectors = JSON.parse(readFileSync(new URL('./score-vectors.json', import.meta.url), 'utf8'))
+
+test('scoring: the shared vectors give the same scores as the desktop agent', () => {
+  for (const v of vectors.vectors) {
+    const r = scoreParts(v.bucket)
+    assert.equal(r.score, v.expected.score, v.name)
+    assert.equal(r.idleBucket, v.expected.idleBucket, v.name)
+  }
+})
+
+test('scoring: daily % is the time-weighted average of bucket scores', () => {
+  const row = (score, tracked, active = tracked) => ({ employee_id: 'e', bucket_start: 'x', app_seconds: {}, keystrokes: 1, mouse_events: 1, active_seconds: active, idle_seconds: tracked - active, productive_seconds: 0, neutral_seconds: 0, unproductive_seconds: 0, score })
+  const s = vectors.day.weightedExample
+  assert.equal(summarizeBuckets(s.scores.map((sc, i) => row(sc, s.trackedSeconds[i]))).pct, s.expectedPct)
+  assert.equal(summarizeBuckets([]).pct, 0)
+  assert.equal(summarizeBuckets([row(80, 0)]).pct, 0, 'a bucket with no tracked time is ignored')
+  assert.equal(scoreBand(row(0, 300, 0)), 'idle'); assert.equal(scoreBand(row(30, 300)), 'low'); assert.equal(scoreBand(row(55, 300)), 'mid'); assert.equal(scoreBand(row(90, 300)), 'high')
+  assert.deepEqual(topApps([{ ...row(1, 1), app_seconds: { A: 10, B: 30 } }, { ...row(1, 1), app_seconds: { A: 30 } }]), [{ app: 'A', seconds: 40 }, { app: 'B', seconds: 30 }])
+})
+
+test('daily rows: bucket-scored days and legacy days combine without mixing up denominators', () => {
+  assert.equal(prodPctOf([{ online_minutes: 100, productive_minutes: 50 }]), 50, 'legacy day: productive / online')
+  assert.equal(prodPctOf([{ online_minutes: 100, productive_minutes: 90, score_minutes: 30, bucket_minutes: 60 }]), 50, 'bucket day wins over the legacy fields')
+  assert.equal(prodPctOf([{ online_minutes: 100, productive_minutes: 50 }, { online_minutes: 100, productive_minutes: 0, score_minutes: 50, bucket_minutes: 100 }]), 50)
+  assert.equal(prodPctOf([{ online_minutes: 0, productive_minutes: 0 }]), 0)
+  assert.equal(prodPctOf([]), 0)
+})
+
+test('demo buckets: derived from sessions, aligned, bounded, deterministic and consistent with the demo daily stats', () => {
+  const s = (a, b, app, category, is_active = true) => ({ start_time: `2026-10-29T${a}:00Z`, end_time: `2026-10-29T${b}:00Z`, app_name: app, category, is_active })
+  const sessions = [s('04:03', '04:12', 'Visual Studio Code', 'productive'), s('04:12', '04:20', 'Idle', 'neutral', false), s('04:20', '04:25', 'Slack', 'neutral')]
+  const a = bucketsFromSessions('emp', sessions)
+  assert.deepEqual(a, bucketsFromSessions('emp', sessions))
+  assert.equal(a.length, 5)
+  assert.ok(a.every((b) => Date.parse(b.bucket_start) % BUCKET_MS === 0))
+  assert.ok(a.every((b) => b.active_seconds + b.idle_seconds <= 300 && b.score >= 0 && b.score <= 100))
+  assert.equal(a[0].active_seconds + a[0].idle_seconds, 120, 'the first bucket only holds the last two minutes before 04:05')
+  assert.ok(a.some((b) => b.active_seconds === 0 && b.app_seconds.Idle), 'an all-idle bucket is reported as idle with score 0')
+  assert.equal(a.find((b) => b.active_seconds === 0).score, 0)
+
+  const demo = JSON.parse(readFileSync(new URL('../lib/demoData.json', import.meta.url), 'utf8'))
+  assert.ok(demo.buckets.length > 500)
+  const day = demo.dailyStats.filter((r) => r.bucket_minutes > 0)
+  assert.ok(day.length >= 6)
+  const ids = new Set(demo.employees.map((e) => e.id))
+  for (const r of day) {
+    const mine = demo.buckets.filter((b) => b.employee_id === r.employee_id && new Date(b.bucket_start).toLocaleDateString('en-CA', { timeZone: 'Asia/Kolkata' }) === r.stat_date)
+    assert.ok(ids.has(r.employee_id))
+    const sum = summarizeBuckets(mine)
+    assert.ok(Math.abs(sum.pct - r.productivity_percentage) < 0.05, `${r.stat_date}: ${sum.pct} vs ${r.productivity_percentage}`)
+    assert.ok(Math.abs(r.bucket_minutes - sum.trackedSeconds / 60) < 0.02)
+    assert.equal(r.keystrokes, sum.keystrokes)
+  }
+})

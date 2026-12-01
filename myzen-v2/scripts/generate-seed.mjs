@@ -6,6 +6,7 @@ import { readFileSync, writeFileSync } from 'node:fs'
 import { createHash } from 'node:crypto'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { bucketsFromSessions, summarizeBuckets } from '../lib/scoring.ts'
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..')
 const YEAR = 2026
@@ -207,8 +208,34 @@ const leaves = [['priya', '2026-10-15', 'casual', 'Family function'], ['arun', '
   .map(([k, d, type, note]) => ({ id: uid(`leave:${k}:${d}`), employee_id: uid(k), leave_date: d, leave_type: type, note, created_by: uid('manager') }))
 const consents = ['chandru', 'deena', 'arun'].map((k) => ({ id: uid(`consent:${k}`), employee_id: uid(k), policy_version: '1', accepted_at: '2026-10-01T04:30:00Z', device: 'DEMO-PC' }))
 
+// 5-minute buckets for the last BUCKET_DAYS demo days (older days keep the CSV-derived percentages). Their daily_stats
+// rows get the bucket-derived score, so the dashboard, user detail and reports all agree with the timeline.
+const BUCKET_DAYS = 3
+const buckets = []
+for (const row of dailyStats) {
+  row.score_minutes = 0; row.bucket_minutes = 0; row.keystrokes = 0; row.mouse_events = 0
+}
+for (const t of team.filter((x) => !x.isManager && !x.noActivity)) {
+  const id = uid(t.key)
+  for (let d = TODAY - BUCKET_DAYS + 1; d <= TODAY; d++) {
+    const day = dateStr(d)
+    const mine = sessions.filter((s) => s.employee_id === id && new Date(s.start_time).toLocaleDateString('en-CA', { timeZone: 'Asia/Kolkata' }) === day)
+    if (!mine.length) continue
+    const b = bucketsFromSessions(id, mine)
+    const sum = summarizeBuckets(b)
+    buckets.push(...b)
+    const row = dailyStats.find((r) => r.employee_id === id && r.stat_date === day)
+    if (!row) continue
+    row.bucket_minutes = +(sum.trackedSeconds / 60).toFixed(2)
+    row.score_minutes = +((sum.pct / 100) * (sum.trackedSeconds / 60)).toFixed(2)
+    row.keystrokes = sum.keystrokes
+    row.mouse_events = sum.mouseEvents
+    row.productivity_percentage = sum.pct
+  }
+}
+
 // ----------------------------------------------------------------- outputs
-writeFileSync(join(root, 'lib/demoData.json'), JSON.stringify({ employees, dailyStats, punches, breaks, timesheet, sessions, holidays, leaves, consents }))
+writeFileSync(join(root, 'lib/demoData.json'), JSON.stringify({ employees, dailyStats, punches, breaks, timesheet, sessions, holidays, leaves, consents, buckets }))
 
 const q = (v) => (v === null || v === undefined ? 'null' : typeof v === 'number' ? String(v) : typeof v === 'boolean' ? String(v) : `'${String(v).replace(/'/g, "''")}'`)
 const insert = (table, rows, conflict = 'on conflict (id) do nothing') => {
@@ -232,6 +259,7 @@ const sql = [
   insert('timesheet_entries', timesheet),
   insert('daily_stats', dailyStats, 'on conflict (employee_id, stat_date) do nothing'),
   insert('activity_sessions', sessions),
+  insert('activity_buckets', buckets.map((b) => ({ ...b, app_seconds: JSON.stringify(b.app_seconds) })), 'on conflict (employee_id, bucket_start) do nothing'),
   insert('holidays', holidays, 'on conflict (holiday_date) do nothing'),
   insert('leaves', leaves, 'on conflict (employee_id, leave_date) do nothing'),
   insert('monitoring_consents', consents, 'on conflict (employee_id, policy_version) do nothing'),
@@ -250,4 +278,4 @@ for (const t of team.filter((x) => x.csv)) {
   console.log(`${t.name}: present ${ds.length} (csv ${s.present}) online ${(tot('online_minutes') / 60).toFixed(1)}h (csv ${(s.online / 60).toFixed(1)}h) ` +
     `productive ${(tot('productive_minutes') / 60).toFixed(1)}h (csv ${(s.productive / 60).toFixed(1)}h) productivity ${((tot('productive_minutes') / tot('online_minutes')) * 100).toFixed(2)}% (csv ${s.pct}%)`)
 }
-console.log(`rows: employees ${employees.length}, punches ${punches.length}, breaks ${breaks.length}, daily_stats ${dailyStats.length}, sessions ${sessions.length}, timesheet ${timesheet.length}`)
+console.log(`rows: buckets ${buckets.length}, employees ${employees.length}, punches ${punches.length}, breaks ${breaks.length}, daily_stats ${dailyStats.length}, sessions ${sessions.length}, timesheet ${timesheet.length}`)

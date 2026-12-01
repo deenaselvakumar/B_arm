@@ -1,0 +1,47 @@
+import 'server-only'
+import demo from './demoData.json'
+import { serviceClient, supabaseConfigured } from './data.server'
+import type { Manager } from './auth.server'
+import type { BucketRow } from './scoring'
+import { summarizeBuckets } from './scoring'
+
+export class BucketError extends Error {
+  constructor(message: string, readonly status: number) { super(message) }
+}
+
+const MAX_DAYS = 14
+const isDay = (v: string | null): v is string => !!v && /^\d{4}-\d{2}-\d{2}$/.test(v)
+
+// 5-minute buckets of ONE employee, for IST days [from, to] (at most 14 days). Only employees mapped to the manager.
+export async function getBuckets(manager: Manager, employeeId: string | null, from: string | null, to: string | null) {
+  if (!employeeId) throw new BucketError('employee is required', 400)
+  if (!isDay(from)) throw new BucketError('from must be YYYY-MM-DD', 400)
+  const last = isDay(to) ? to : from
+  if (last < from) throw new BucketError('to is before from', 400)
+  if ((Date.parse(`${last}T00:00:00Z`) - Date.parse(`${from}T00:00:00Z`)) / 86400000 >= MAX_DAYS) throw new BucketError(`at most ${MAX_DAYS} days at a time`, 400)
+  const start = new Date(`${from}T00:00:00+05:30`).getTime()
+  const end = new Date(`${last}T23:59:59.999+05:30`).getTime()
+
+  if (!supabaseConfigured()) {
+    const d = demo as unknown as { employees: Array<{ id: string; manager_id: string | null }>; buckets?: BucketRow[] }
+    if (!d.employees.some((e) => e.id === employeeId && e.manager_id === manager.id)) throw new BucketError('Not one of your employees', 403)
+    const rows = (d.buckets ?? []).filter((b) => b.employee_id === employeeId && Date.parse(b.bucket_start) >= start && Date.parse(b.bucket_start) <= end)
+    return { mode: 'demo' as const, buckets: rows, summary: summarizeBuckets(rows) }
+  }
+
+  const sb = serviceClient()
+  const own = await sb.from('employees').select('id').eq('id', employeeId).eq('manager_id', manager.id).maybeSingle()
+  if (own.error) throw new BucketError(own.error.message, 502)
+  if (!own.data) throw new BucketError('Not one of your employees', 403)
+  const rows: BucketRow[] = []
+  for (let a = 0; a < 6000; a += 1000) {
+    const { data, error } = await sb.from('activity_buckets')
+      .select('employee_id,bucket_start,app_seconds,keystrokes,mouse_events,active_seconds,idle_seconds,productive_seconds,neutral_seconds,unproductive_seconds,score,input_tracked')
+      .eq('employee_id', employeeId).gte('bucket_start', new Date(start).toISOString()).lte('bucket_start', new Date(end).toISOString())
+      .order('bucket_start').range(a, a + 999)
+    if (error) throw new BucketError(`${error.message}. Have you applied supabase/migrations/003_activity_buckets.sql?`, 502)
+    rows.push(...((data ?? []) as BucketRow[]).map((r) => ({ ...r, score: Number(r.score) })))
+    if (!data || data.length < 1000) break
+  }
+  return { mode: 'supabase' as const, buckets: rows, summary: summarizeBuckets(rows) }
+}

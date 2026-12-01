@@ -3,7 +3,7 @@
 import { Users, TrendingUp, Clock, Activity, Coffee, AlarmClock } from 'lucide-react'
 import { PieChart, Pie, Cell, ResponsiveContainer, BarChart, Bar, XAxis, YAxis, Tooltip, LineChart, Line, CartesianGrid } from 'recharts'
 import { Loading, useSnapshot } from '@/components/SnapshotProvider'
-import { appUsage, attendanceCells, fmtMin, istDay, monthLabel, monthTotals, pct, productivityTrend, staff, todayCard, addDays } from '@/lib/derive'
+import { appUsage, attendanceCells, fmtMin, istDay, monthLabel, monthTotals, pct, prodPctOf, productivityTrend, staff, todayCard, addDays } from '@/lib/derive'
 
 export default function DashboardPage() {
   const { snap } = useSnapshot()
@@ -19,7 +19,7 @@ export default function DashboardPage() {
   ]).size
   const sum = (k: 'online_minutes' | 'active_minutes' | 'productive_minutes' | 'unproductive_minutes' | 'idle_minutes') =>
     todayStats.reduce((a, r) => a + r[k], 0)
-  const avgProductivity = sum('online_minutes') ? (sum('productive_minutes') / sum('online_minutes')) * 100 : 0
+  const avgProductivity = prodPctOf(todayStats)
 
   const productive = sum('productive_minutes')
   const unproductive = sum('unproductive_minutes')
@@ -48,7 +48,7 @@ export default function DashboardPage() {
 
   const stats = [
     { title: 'Online Now', value: online, subtitle: `of ${people.length} employees`, icon: Users, color: 'bg-green-500' },
-    { title: 'Avg Productivity (today)', value: pct(avgProductivity), subtitle: 'productive ÷ online time', icon: TrendingUp, color: 'bg-blue-500' },
+    { title: 'Avg Productivity (today)', value: pct(avgProductivity), subtitle: '5-min bucket score, time-weighted', icon: TrendingUp, color: 'bg-blue-500' },
     { title: 'Present Today', value: presentToday, subtitle: `of ${people.length} employees`, icon: Activity, color: 'bg-purple-500' },
     { title: 'Active Time (today)', value: fmtMin(sum('active_minutes')), subtitle: 'all employees combined', icon: Clock, color: 'bg-orange-500' },
   ]

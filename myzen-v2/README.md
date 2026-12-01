@@ -56,10 +56,10 @@ Sample data: Chandru P and Deena Selvakumar for Oct 2026 are seeded from the two
 ## Tests
 
 ```bash
-cd desktop-agent && npm test       # 34 agent tests (sync, consent gating, compression/blur, idle, offline backoff, screenshots)
-cd .. && npm test                  # 10 tests: shift/late/early/overtime rules, XLSX writer, and migration 002 (Node 22+ for the .ts imports)
-npm run check:schema               # schema.sql must equal migrations 001 + 002
-npm run build && npm run e2e       # 17 end-to-end tests: built portal + real agent core + the real SQL in PGlite
+cd desktop-agent && npm test       # 55 agent tests (56 with PWSH=/path/to/pwsh, which also compiles fg.ps1): sync, consent, compression/blur, idle, offline backoff, 5-minute buckets, Windows detection chain
+cd .. && npm test                  # 16 tests: shift rules, XLSX writer, scoring vectors, demo buckets, migrations 002 + 003 (Node 22+ for the .ts imports)
+npm run check:schema               # schema.sql must equal migrations 001 + 002 + 003
+npm run build && npm run e2e       # 18 end-to-end tests: built portal + real agent core + the real SQL in PGlite
 ```
 
 The e2e suite covers manager login and mapping, onboarding, agent login/punch/break/sync, screenshots with consent, blur, audit logging, settings (admin-only), rules, calendar/leave, and the retention route. PGlite is an in-process Postgres behind a small PostgREST/Storage test double; it is **not** a real Supabase project (see *Known limitations*).
@@ -138,6 +138,39 @@ For a Supabase project that already has the v1 `schema.sql` (and optionally `see
 6. Open the portal as `manager@barm.in` > **Settings** to check the values (screenshot interval, quality, blur, retention, shifts).
 
 Optional demo rows (holidays, 3 sample consents, leaves) are only in `seed.sql`; they are not added by the migration.
+
+## Productivity scoring and app detection (migration 003)
+
+**What was wrong ("Unknown" everywhere on Windows).** The agent read the foreground window with the npm package `active-win`. On Windows `active-win` 7.x needs the native modules `ffi-napi`, `ref-napi`, `ref-wchar-napi` and `ref-struct-di`, which are compiled by *install scripts*. npm 11 blocks install scripts by default (the `npm warn install-scripts ... Run npm install-scripts approve <pkg>` message), and Electron 27 would need a rebuild anyway, so `require('active-win')` threw. The old code caught that once, switched detection off for the rest of the session and wrote app `Unknown` for every sample (category neutral), with idle time stored as `Idle`. It was only a `console.warn`, so nothing in the UI showed it. This is the cause I found by reading the code and the library; I could not run it on your PC, so verify with `cd desktop-agent && npm run diagnose` (it prints which method works and why the others do not).
+
+**The fix.**
+- Windows now uses a bundled PowerShell helper (`desktop-agent/src/win/fg.ps1`), no npm native module. It calls `GetForegroundWindow` / `GetWindowThreadProcessId` / `QueryFullProcessImageName` through `Add-Type`, resolves UWP hosts, reads the exe name, app description and window title, and reports `GetLastInputInfo` idle time. Chain: **PowerShell helper, then `active-win`, then none**. The chosen method is logged at startup (`[agent] foreground detection: powershell`), shown in the agent's Settings, and a red/amber banner appears if detection or input counting is unavailable. A failure is never latched: after 6 empty samples it falls to the next method, and with `none` it retries every 10 minutes.
+- `active-win` is now an *optional* dependency (macOS/Linux and fallback). If you want it on Windows anyway: `npm run approve-scripts` then `npm rebuild` (runs `npm install-scripts approve ...` for the packages that need it).
+- Keystroke and mouse **counts** come from the same helper (`WH_KEYBOARD_LL` / `WH_MOUSE_LL` low-level hooks on a background thread; no admin rights needed). The callbacks only increment counters: key codes and cursor coordinates are never read. Where hooks are blocked the activity falls back to the idle timer.
+- Window titles are used only on the PC to classify (for example a Claude or YouTube tab) and are never stored or sent. The consent text says so.
+
+**Rules.** Match by process name (`chrome.exe`, `EXCEL.EXE`, `explorer.exe`...), display name, or window title, case-insensitive. New rule type `title` ("window title contains"). Precedence: website > title > application, longest pattern wins. Productive: Claude, Grok / Grok Bot (apps and claude.ai / grok.com), Google Chrome, Microsoft Excel, plus the existing AI tools. Unproductive: File Explorer and the terminals (`cmd.exe`, `powershell.exe`, `pwsh.exe`, `WindowsTerminal.exe`, Windows Terminal). Two decisions you did not ask for, both editable on the Rules page: the old `Terminal = productive` default is now unproductive (as requested for terminals), and title rules mark YouTube, Facebook, Instagram, Netflix and Reddit tabs unproductive (so a Chrome tab on YouTube does not count as productive just because Chrome is).
+
+**Scoring, per 5-minute bucket (clock-aligned, IST and UTC coincide).** The agent tracks seconds per app, keystroke count, mouse events (clicks + scroll ticks + seconds with mouse movement) and idle seconds.
+
+```
+category = (productive x 1 + neutral x 0.5 + unproductive x 0) / tracked seconds      (idle seconds weigh 0)
+activity = min(1, (keystrokes + mouse events) per minute / 15)
+score    = 100 x category x activity            no input in the bucket => idle bucket, score 0
+day %    = sum(score x tracked) / sum(tracked)  time-weighted over online time
+```
+
+If a PC cannot count input (no hooks) the idle timer decides "no input" and activity is 1. `FULL_EVENTS_PER_MIN = 15` is a constant in `desktop-agent/src/buckets.js` and `lib/scoring.ts`; `tests/score-vectors.json` runs against both implementations. Buckets live in `activity_buckets` (unique per employee and `bucket_start`), are sent through the extended `agent_sync` RPC with the anon key only, and `daily_stats` (`score_minutes`, `bucket_minutes`, `keystrokes`, `mouse_events`, `productivity_percentage`) is recomputed server-side from them per IST day. Days recorded before buckets existed keep productive / online. Buckets are deleted with raw activity after `activity_retention_days`.
+
+**Portal.** Dashboard, Real Time and Reports use the bucket score; User Detail > Productivity has a day picker, a 5-minute timeline coloured by score (grey = idle, red < 40, amber 40-69, green 70+), keystrokes/mouse per bucket, top apps and a CSV/Excel export of the day; the Summary and Productivity reports and their exports gained Keystrokes and Mouse events columns and a formula footnote. `/api/buckets?employee=&from=&to=` is manager-scoped (403 for employees mapped to someone else, at most 14 days). Demo mode has bucket data for the last three demo days (29 Oct 2026 and the two before); older demo days keep their CSV-derived percentages.
+
+### Applying migration 003 to an existing project
+
+1. **Back up**, then run [`supabase/migrations/003_activity_buckets.sql`](supabase/migrations/003_activity_buckets.sql) in the SQL editor. It needs 001 and 002 applied. It is idempotent: it adds the `title` rule type, **updates** the categories of the rules listed above in place (matching type + pattern case-insensitively, custom rules untouched; re-running it resets just those listed patterns), creates `activity_buckets`, adds the four `daily_stats` columns and re-defines `agent_sync` and `run_retention`. No env var changes.
+2. Redeploy the **portal** (new `/api/buckets` route and pages).
+3. Rebuild and redistribute the **agent**. Agents that are already running keep working with the old build, but their productivity stays "Unknown" until updated. New rules reach running agents within 10 minutes (`CONFIG_REFRESH_SECONDS`) or at next login.
+4. On a Windows PC: `cd desktop-agent && npm install && npm run diagnose` should print `Chosen method : powershell`. If PowerShell is locked down (Constrained Language Mode, AppLocker) it reports why and falls back to `active-win`.
+5. Optionally re-run `seed.sql` on a demo project to get the demo buckets (`on conflict do nothing`; existing `daily_stats` rows are not overwritten, so use a fresh database for the demo numbers).
 
 ## Retention
 
@@ -261,7 +294,7 @@ Reports page: Summary, Attendance, Timesheet, Productivity, Apps & URLs, each wi
 
 ## Privacy
 
-- **No keystroke content, ever.** The agent reads the foreground app name, the site host (not path or query), and the OS idle timer (seconds since last input). Window titles are discarded.
+- **No keystroke content, ever.** The agent reads the foreground app name, the site host (not path or query), the OS idle timer, and **counts** of keystrokes and mouse events per 5 minutes (never which keys, never cursor positions). The window title is read on the PC only to classify the app and is never stored or sent.
 - Monitoring happens only while punched in and not on break.
 - **Screenshots are OFF by default** and need the org switch, the team allowlist, the agent flag and a recorded employee consent (see *Screenshots*). Images are compressed, optionally blurred on the PC, stored in a private bucket, deleted after `screenshot_retention_days`, and every manager view is audit-logged.
 - Raw per-app activity is deleted after `activity_retention_days` (default 90); daily summaries, punches and timesheets are kept.

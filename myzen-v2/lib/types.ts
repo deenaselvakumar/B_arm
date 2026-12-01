@@ -26,6 +26,11 @@ export interface DailyStatRow {
   total_breaks_minutes: number
   productivity_percentage: number
   present: boolean
+  // Bucket-based scoring (migration 003). Absent / 0 on days recorded before buckets existed.
+  score_minutes?: number
+  bucket_minutes?: number
+  keystrokes?: number
+  mouse_events?: number
 }
 
 export interface PunchRow {

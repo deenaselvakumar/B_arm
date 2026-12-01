@@ -1,5 +1,8 @@
 import type { Category, EmployeeRow, Snapshot } from './types'
 import { dayFlags, shiftFor, type DayFlags, type Shift } from './shift'
+import { prodPctOf, statNum, statDen } from './scoring'
+
+export { statNum, statDen, prodPctOf }
 
 const IST = 'Asia/Kolkata'
 
@@ -36,7 +39,9 @@ export function monthTotals(s: Snapshot, empId: string) {
     unproductive: sum('unproductive_minutes'),
     idle: sum('idle_minutes'),
     breaks: sum('total_breaks_minutes'),
-    productivity: online ? (sum('productive_minutes') / online) * 100 : 0,
+    productivity: prodPctOf(rows),
+    keystrokes: rows.reduce((a, r) => a + (r.keystrokes ?? 0), 0),
+    mouseEvents: rows.reduce((a, r) => a + (r.mouse_events ?? 0), 0),
   }
 }
 
@@ -133,8 +138,8 @@ export function productivityTrend(s: Snapshot, maxDays = 14) {
   for (const r of s.dailyStats) {
     if (!ids.has(r.employee_id) || !r.present || r.online_minutes <= 0) continue
     const cur = byDate.get(r.stat_date) ?? { p: 0, o: 0 }
-    cur.p += r.productive_minutes
-    cur.o += r.online_minutes
+    cur.p += statNum(r)
+    cur.o += statDen(r)
     byDate.set(r.stat_date, cur)
   }
   return [...byDate.entries()]
@@ -212,13 +217,12 @@ export function todayCard(s: Snapshot) {
   const ids = new Set(people.map((e) => e.id))
   const stats = s.dailyStats.filter((r) => r.stat_date === s.today && ids.has(r.employee_id) && r.online_minutes > 0)
   const online = stats.reduce((a, r) => a + r.online_minutes, 0)
-  const productive = stats.reduce((a, r) => a + r.productive_minutes, 0)
   const idle = stats.reduce((a, r) => a + r.idle_minutes, 0)
   const apps = new Map<string, number>()
   for (const a of appUsage(s, null, s.today)) apps.set(a.app, (apps.get(a.app) ?? 0) + a.minutes)
   return {
     online: by('online'), onBreak: by('away'), offline: by('offline'),
-    productivity: online ? (productive / online) * 100 : 0,
+    productivity: prodPctOf(stats),
     idleMin: idle,
     topApps: [...apps.entries()].sort((a, b) => b[1] - a[1]).slice(0, 5).map(([app, minutes]) => ({ app, minutes })),
   }
@@ -236,7 +240,7 @@ export function weeklyTrend(s: Snapshot, empId: string) {
     if (r.employee_id !== empId || !r.present || r.online_minutes <= 0) continue
     const k = weekStart(r.stat_date)
     const cur = weeks.get(k) ?? { p: 0, o: 0, days: 0 }
-    cur.p += r.productive_minutes; cur.o += r.online_minutes; cur.days++
+    cur.p += statNum(r); cur.o += statDen(r); cur.days++
     weeks.set(k, cur)
   }
   return [...weeks.entries()].sort((a, b) => a[0].localeCompare(b[0])).map(([start, v]) => ({

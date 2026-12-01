@@ -30,7 +30,9 @@ Without Electron (servers, CI, trying it on Linux/WSL):
 ```bash
 npm run simulate            # fake activity, 6-20 s phases; open http://127.0.0.1:3001/ui
 npm run start:headless      # real window/idle sampling, no Electron
-npm test                    # 34 tests (sync, consent gating, compression/blur, idle, offline backoff); incl. real sync against schema.sql in an in-process Postgres
+npm test                    # 55 tests (56 with PWSH set): sync, consent, compression/blur, idle, offline backoff, buckets, detection chain (PWSH=/path/to/pwsh adds a test that compiles the Windows helper)
+npm run diagnose            # which foreground-app detection method works on THIS PC, and why not the others
+npm run approve-scripts     # npm 11+: approve install scripts for native modules, then npm rebuild
 ```
 
 Demo mode (no Supabase vars): log in with `deena.s@barm.in`, `chandru.p@barm.in`, `arun.k@barm.in`, `priya.s@barm.in`, `vikram.s@barm.in`, `meera.n@barm.in` or the new hire `riya.menon@barm.in` and any password. With the Supabase seed the passwords are `myzen123` (Riya: `Welcome@123`); new employees are added by a manager (portal **Employees** page) or with `add_employee(...)` in SQL. Data never leaves the PC.
@@ -52,18 +54,23 @@ Live mode: set `SUPABASE_URL` and `SUPABASE_ANON_KEY` (the **anon** key only; ne
 
 | Collected | Not collected |
 |---|---|
-| Foreground app name | Keystrokes or any typed text |
-| Site host (e.g. `github.com`), only where the OS API provides it | URL path/query, window titles, page content |
-| Seconds since last input (OS idle timer; idle after 5 min by default) | Mouse movement content, clipboard |
+| Foreground app name | Keystrokes content (which keys) or any typed text |
+| Site host (e.g. `github.com`), only where the OS API provides it | URL path/query, window titles (read locally to classify, never stored), page content |
+| Seconds since last input (OS idle timer; idle after 5 min by default) | Mouse positions, clipboard |
+| COUNT of keystrokes and mouse events per 5-minute bucket (Windows) | Which keys, what was typed, where the mouse was |
 | Punch, break, manual time entries | Anything while punched out or on break |
 
-Productivity % = productive active time / online (tracked) time. Rules come from the `app_category_rules` table at login (built-in defaults in demo mode).
+Productivity is scored per 5-minute bucket: app category weight (productive 1, neutral 0.5, unproductive 0) x time share x activity (keystrokes + mouse events per minute, full at 15); a bucket with no input is idle and scores 0. The day % is the time-weighted average of the bucket scores. Rules (by process name, display name or window title) come from the `app_category_rules` table at login and every 10 minutes (built-in defaults in demo mode). Formulas and the migration path are in the top-level README ("Productivity scoring and app detection").
+
+## Foreground-app detection
+
+On startup the agent logs the method it chose: `[agent] foreground detection: powershell`. Order on Windows: **PowerShell helper** (`src/win/fg.ps1`, no native npm module; needs PowerShell 5.1+ and Add-Type allowed), then **active-win** (native `ffi-napi` build; with npm 11 run `npm run approve-scripts` and `npm rebuild`), then none (apps recorded as `Unknown`, a banner is shown and detection is retried every 10 minutes). macOS/Linux use `active-win`. `FORCE_DETECTION=active-win` skips PowerShell. If you see `Unknown` for everything, run `npm run diagnose` first. The helper is copied out of the app archive to the data folder at runtime; it exits when the agent exits.
 
 ## OS support
 
 | OS | Status |
 |---|---|
-| Windows 10/11 | Primary target. App name + idle work via `active-win` / Electron. **Browser URL is not available** from `active-win` on Windows, so site-based rules only apply on macOS (needs Screen Recording permission). Not run on Windows here. |
+| Windows 10/11 | Primary target. App name, exe name, window title (local only), idle time and keystroke/mouse counts via the bundled PowerShell helper, with `active-win` as fallback. Only compiled and run under PowerShell on Linux here, not on real Windows. May be blocked by Constrained Language Mode/AppLocker; antivirus may flag any low-level input hook. **Browser URL is not available** from `active-win` on Windows, so site-based rules only apply on macOS (needs Screen Recording permission). Not run on Windows here. |
 | macOS | App name + URL via `active-win`; the user must grant Screen Recording. Not run here. |
 | Linux | App name via `active-win` (X11). Simulator works anywhere. |
 

@@ -3,6 +3,7 @@
 import { useState } from 'react'
 import { Mail, Briefcase, Calendar, TrendingUp, Clock, Activity } from 'lucide-react'
 import { BarChart, Bar, XAxis, YAxis, Tooltip, ResponsiveContainer, CartesianGrid, LineChart, Line } from 'recharts'
+import ActivityTimeline from '@/components/ActivityTimeline'
 import ScreenshotGallery from '@/components/ScreenshotGallery'
 import { Loading, useSnapshot } from '@/components/SnapshotProvider'
 import { DateRange, SearchBox, matches } from '@/components/Controls'
@@ -25,6 +26,7 @@ export default function UserDetailPage() {
   const [tab, setTab] = useState<Tab>('Overview')
   const [q, setQ] = useState('')
   const [tsRange, setTsRange] = useState<{ from: string; to: string } | null>(null)
+  const [day, setDay] = useState<string | null>(null)
   if (!snap) return <Loading />
 
   const people = staff(snap)
@@ -203,7 +205,9 @@ export default function UserDetailPage() {
           )}
 
           {tab === 'Productivity' && (
-            <div className="space-y-4">
+            <div className="space-y-6">
+              <ActivityTimeline employeeId={emp.id} employeeName={emp.name} day={day ?? snap.today} onDay={setDay} max={snap.today} />
+              <h3 className="font-semibold text-gray-900">Month so far</h3>
               <ResponsiveContainer width="100%" height={260}>
                 <BarChart data={daily.map((r) => ({ day: r.stat_date.slice(8), Productive: r.productive_minutes, Unproductive: r.unproductive_minutes, Idle: r.idle_minutes }))}>
                   <CartesianGrid strokeDasharray="3 3" stroke="#e5e7eb" />
@@ -212,12 +216,13 @@ export default function UserDetailPage() {
                 </BarChart>
               </ResponsiveContainer>
               <table className="w-full text-sm">
-                <thead><tr className="border-b border-gray-200 text-left font-semibold text-gray-700"><th className="py-2 px-3">Date</th><th className="px-3">Online</th><th className="px-3">Active</th><th className="px-3">Productive</th><th className="px-3">Productivity</th></tr></thead>
+                <thead><tr className="border-b border-gray-200 text-left font-semibold text-gray-700"><th className="py-2 px-3">Date</th><th className="px-3">Online</th><th className="px-3">Active</th><th className="px-3">Productive</th><th className="px-3">Productivity</th><th className="px-3">Keystrokes</th><th className="px-3">Mouse</th></tr></thead>
                 <tbody>
                   {[...daily].reverse().map((r) => (
                     <tr key={r.stat_date} className="border-b border-gray-100">
                       <td className="py-2 px-3">{r.stat_date}</td><td className="px-3">{fmtMin(r.online_minutes)}</td><td className="px-3">{fmtMin(r.active_minutes)}</td>
                       <td className="px-3">{fmtMin(r.productive_minutes)}</td><td className="px-3 font-medium">{Number(r.productivity_percentage).toFixed(1)}%</td>
+                      <td className="px-3">{r.bucket_minutes ? (r.keystrokes ?? 0).toLocaleString('en-IN') : '-'}</td><td className="px-3">{r.bucket_minutes ? (r.mouse_events ?? 0).toLocaleString('en-IN') : '-'}</td>
                     </tr>
                   ))}
                 </tbody>
