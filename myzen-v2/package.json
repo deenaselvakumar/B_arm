@@ -8,7 +8,9 @@
     "start": "next start",
     "lint": "next lint",
     "seed": "node scripts/generate-seed.mjs",
-    "e2e": "node --test tests/e2e.test.mjs"
+    "e2e": "node --test tests/e2e.test.mjs",
+    "build:schema": "node scripts/build-schema.mjs",
+    "check:schema": "node scripts/build-schema.mjs --check"
   },
   "dependencies": {
     "@supabase/supabase-js": "^2.118.0",

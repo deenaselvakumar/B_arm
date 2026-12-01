@@ -1,0 +1,146 @@
+// Applies the real SQL files in PGlite: upgrade path (001 -> 002 on a populated DB), idempotency, fresh schema.sql,
+// retention functions, consent, privileges.
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
+import { execFileSync } from 'node:child_process'
+import { PGlite } from '@electric-sql/pglite'
+import { pgcrypto } from '@electric-sql/pglite/contrib/pgcrypto'
+
+const sqlDir = new URL('../supabase/', import.meta.url).pathname
+const read = (f) => readFileSync(sqlDir + f, 'utf8')
+
+async function newDb() {
+  const db = new PGlite({ extensions: { pgcrypto } })
+  await db.exec(`create role anon nologin; create role authenticated nologin; create role service_role nologin bypassrls;
+    grant usage on schema public to anon, authenticated, service_role;
+    alter default privileges in schema public grant all on tables to anon, authenticated, service_role;
+    alter default privileges in schema public grant execute on functions to anon, authenticated, service_role;`)
+  return db
+}
+const q = async (db, sql, p) => (await db.query(sql, p)).rows
+const as = async (db, role, fn) => { await db.exec(`set role ${role}`); try { return await fn() } finally { await db.exec('reset role') } }
+
+test('schema.sql is in sync with the migrations', () => {
+  execFileSync(process.execPath, ['scripts/build-schema.mjs', '--check'], { cwd: new URL('..', import.meta.url).pathname })
+})
+
+test('upgrade: 002 on a populated 001 database keeps every row, and re-running changes nothing', async () => {
+  const db = await newDb()
+  await db.exec(read('migrations/001_initial.sql'))
+  await db.exec(`
+    insert into employees (id, email, name, department, is_manager) values
+      ('00000000-0000-4000-8000-000000000001', 'manager@barm.in', 'Mgr', 'Management', true),
+      ('00000000-0000-4000-8000-000000000002', 'e@barm.in', 'Emp', 'Engineering', false);
+    update employees set manager_id = '00000000-0000-4000-8000-000000000001' where email = 'e@barm.in';
+    insert into attendance_punches (id, employee_id, punch_type, punch_time) values ('00000000-0000-4000-8000-0000000000a1', '00000000-0000-4000-8000-000000000002', 'in', now());
+    insert into activity_sessions (id, employee_id, start_time, end_time, app_name, category, is_active, duration_ms) values
+      ('00000000-0000-4000-8000-0000000000b1', '00000000-0000-4000-8000-000000000002', now(), now(), 'Code', 'productive', true, 1000);
+    insert into screenshots (id, employee_id, storage_path, captured_at) values ('00000000-0000-4000-8000-0000000000c1', '00000000-0000-4000-8000-000000000002', 'x/y.png', now());
+    update system_config set config_value = 'true' where config_key = 'screenshots_enabled';`)
+  const counts = async () => (await q(db, `select (select count(*)::int from employees) e, (select count(*)::int from attendance_punches) p, (select count(*)::int from activity_sessions) a, (select count(*)::int from screenshots) s, (select count(*)::int from app_category_rules) r`))[0]
+  const before = await counts()
+  await db.exec(read('migrations/002_screenshots_retention.sql'))
+  const after = await counts()
+  assert.equal(after.e, before.e); assert.equal(after.p, before.p); assert.equal(after.a, before.a); assert.equal(after.s, before.s)
+  assert.ok(after.r > before.r, 'AI rules added')
+  assert.equal((await q(db, `select config_value from system_config where config_key = 'screenshots_enabled'`))[0].config_value, 'true', 'existing config untouched')
+  assert.equal((await q(db, `select config_value from system_config where config_key = 'idle_threshold_seconds'`))[0].config_value, '300')
+  assert.equal((await q(db, `select is_admin from employees where email = 'manager@barm.in'`))[0].is_admin, true)
+  assert.equal((await q(db, `select manager_id is not null m from employees where email = 'e@barm.in'`))[0].m, true)
+  for (const k of ['screenshot_retention_days', 'activity_retention_days', 'screenshot_blur', 'shift_start', 'monitoring_policy_version']) {
+    assert.equal((await q(db, `select count(*)::int c from system_config where config_key = $1`, [k]))[0].c, 1, k)
+  }
+  await db.exec(`update employees set is_admin = false where email = 'manager@barm.in'`)
+  await db.exec(read('migrations/002_screenshots_retention.sql'))
+  assert.deepEqual(await counts(), after, 're-run is a no-op')
+  assert.equal((await q(db, `select is_admin from employees where email = 'manager@barm.in'`))[0].is_admin, true, 'promotes only when no admin exists')
+  await db.close()
+})
+
+test('fresh install from schema.sql, then seed.sql, twice', async () => {
+  const db = await newDb()
+  await db.exec(read('schema.sql'))
+  await db.exec(read('seed.sql'))
+  await db.exec(read('schema.sql'))
+  assert.equal((await q(db, `select count(*)::int c from employees where is_admin`))[0].c, 1)
+  assert.ok((await q(db, `select count(*)::int c from holidays`))[0].c >= 2)
+  await db.close()
+})
+
+test('consent gating, retention and privileges', async () => {
+  const db = await newDb()
+  await db.exec(read('schema.sql'))
+  await db.exec(`insert into employees (id, email, name, department, password_hash) values ('00000000-0000-4000-8000-000000000002', 'e@barm.in', 'Emp', 'Engineering', crypt('password1', gen_salt('bf', 4)))`)
+  await db.exec(`update system_config set config_value = 'true' where config_key = 'screenshots_enabled'; update system_config set config_value = '["*"]' where config_key = 'screenshot_teams'`)
+  const call = (sql, p) => as(db, 'anon', async () => (await db.query(sql, p)).rows[0].r)
+  const login = await call(`select agent_login('e@barm.in', 'password1', 'pc') r`)
+  assert.deepEqual(login.consent, { version: '1', accepted: false })
+  const tok = login.token
+  const shot = (id) => ({ id, time: new Date().toISOString(), app: 'x', file: 'f.jpg', blurred: true })
+  const ID1 = '00000000-0000-4000-8000-0000000000d1', ID2 = '00000000-0000-4000-8000-0000000000d2'
+  await call(`select agent_sync($1, $2::jsonb) r`, [tok, JSON.stringify({ status: 'online', screenshots: [shot(ID1)] })])
+  assert.equal((await q(db, `select count(*)::int c from screenshots`))[0].c, 0, 'no consent -> screenshot metadata ignored')
+  assert.deepEqual(await call(`select agent_accept_consent($1, '99', 'PC-1') r`, [tok]), { error: 'policy_version_changed', version: '1' })
+  assert.deepEqual(await call(`select agent_accept_consent($1, '1', 'PC-1') r`, [tok]), { ok: true, version: '1' })
+  await call(`select agent_accept_consent($1, '1', 'PC-2') r`, [tok])
+  const rows = await q(db, `select policy_version, device from monitoring_consents`)
+  assert.deepEqual(rows, [{ policy_version: '1', device: 'PC-1' }], 'recorded once with employee, version, device')
+  await call(`select agent_sync($1, $2::jsonb) r`, [tok, JSON.stringify({ status: 'online', screenshots: [shot(ID2)] })])
+  const kept = await q(db, `select blurred from screenshots`)
+  assert.deepEqual(kept, [{ blurred: true }], 'with consent the metadata is stored, including the blur flag')
+  const cfg = await call(`select agent_config($1) r`, [tok])
+  assert.equal(cfg.consent.accepted, true)
+  await db.exec(`update system_config set config_value = '2' where config_key = 'monitoring_policy_version'`)
+  assert.equal((await call(`select agent_config($1) r`, [tok])).consent.accepted, false, 'policy bump requires re-consent')
+  assert.equal((await call(`select agent_config('bad') r`)).error, 'unauthorized')
+
+  // retention
+  const E = '00000000-0000-4000-8000-000000000002'
+  await db.exec(`
+    insert into activity_sessions (id, employee_id, start_time, end_time, app_name, category, is_active, duration_ms) values
+      ('00000000-0000-4000-8000-0000000000e1', '${E}', now() - interval '100 days', now() - interval '100 days', 'Old', 'neutral', true, 1000),
+      ('00000000-0000-4000-8000-0000000000e2', '${E}', now() - interval '10 days', now() - interval '10 days', 'New', 'neutral', true, 1000);
+    insert into daily_stats (employee_id, stat_date, online_minutes) values ('${E}', current_date - 100, 60);
+    insert into screenshots (id, employee_id, storage_path, captured_at, uploaded) values
+      ('00000000-0000-4000-8000-0000000000f1', '${E}', '${E}/old.jpg', now() - interval '40 days', true),
+      ('00000000-0000-4000-8000-0000000000f2', '${E}', '${E}/new.jpg', now() - interval '2 days', true);
+    insert into screenshots (id, employee_id, storage_path, captured_at) values ('00000000-0000-4000-8000-0000000000f3', '${E}', null, now() - interval '40 days');`)
+  await as(db, 'service_role', async () => {
+    const r = (await db.query('select run_retention() r')).rows[0].r
+    assert.equal(r.activity_deleted, 1)
+    assert.equal(r.screenshot_metadata_deleted, 1)
+    assert.equal(r.screenshots_awaiting_storage_purge, 1)
+    const exp = (await db.query('select * from expired_screenshots(10)')).rows
+    assert.deepEqual(exp.map((x) => x.storage_path), [`${E}/old.jpg`])
+    assert.equal((await db.query('select delete_screenshot_rows($1::uuid[]) r', [exp.map((x) => x.id)])).rows[0].r, 1)
+  })
+  assert.deepEqual((await q(db, `select app_name from activity_sessions`)).map((x) => x.app_name), ['New'])
+  assert.equal((await q(db, `select count(*)::int c from daily_stats`))[0].c, 1, 'daily summaries are kept')
+  assert.deepEqual((await q(db, `select id from screenshots order by id`)).map((x) => x.id.slice(-2)), ['d2', 'f2'])
+
+  // privileges: retention + portal helpers are not callable with the public key
+  await as(db, 'anon', async () => {
+    for (const fn of ['run_retention()', 'expired_screenshots(5)', "delete_screenshot_rows('{}'::uuid[])", "portal_activity('{}'::uuid[], now())", "agent_config_payload('00000000-0000-4000-8000-000000000002')", "has_current_consent('00000000-0000-4000-8000-000000000002')"]) {
+      await assert.rejects(db.query(`select ${fn}`), /permission denied/, fn)
+    }
+  })
+  await db.close()
+})
+
+test('portal_activity rolls sessions up per employee/day/app', async () => {
+  const db = await newDb()
+  await db.exec(read('schema.sql'))
+  const E = '00000000-0000-4000-8000-000000000002'
+  await db.exec(`insert into employees (id, email, name) values ('${E}', 'e@barm.in', 'E')`)
+  await db.exec(`insert into activity_sessions (id, employee_id, start_time, end_time, app_name, category, is_active, duration_ms) values
+    (gen_random_uuid(), '${E}', now() - interval '1 hour', now(), 'Code', 'productive', true, 60000),
+    (gen_random_uuid(), '${E}', now() - interval '2 hour', now(), 'Code', 'productive', true, 120000),
+    (gen_random_uuid(), '${E}', now() - interval '3 hour', now(), 'Idle', 'neutral', false, 30000)`)
+  const r = await as(db, 'service_role', async () => (await db.query(`select portal_activity(array['${E}']::uuid[], now() - interval '31 days') r`)).rows[0].r)
+  const code = r.rollup.find((x) => x.app_name === 'Code')
+  assert.equal(code.duration_ms, 180000); assert.equal(code.n, 2)
+  assert.equal(r.latest.length, 1)
+  assert.equal(r.latest[0].app_name, 'Code')
+  await db.close()
+})

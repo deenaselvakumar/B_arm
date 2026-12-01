@@ -4,21 +4,21 @@
 -- Other employees are fictional. Emails are placeholders.
 
 -- employees (2 rows)
-insert into employees (id, email, name, department, role, is_manager, manager_id, status) values
-  ('5b1608bc-c8fc-4333-ac47-30cfc0c457f3', 'manager@barm.in', 'B-Arm Manager', 'Management', 'Engineering Manager', true, null, 'offline'),
-  ('498aeb1a-8c33-4982-a3ba-650229d8989b', 'manager2@barm.in', 'Rohan Mehta', 'Management', 'Head of Product', true, null, 'offline')
+insert into employees (id, email, name, department, role, is_manager, is_admin, manager_id, status) values
+  ('5b1608bc-c8fc-4333-ac47-30cfc0c457f3', 'manager@barm.in', 'B-Arm Manager', 'Management', 'Engineering Manager', true, true, null, 'offline'),
+  ('498aeb1a-8c33-4982-a3ba-650229d8989b', 'manager2@barm.in', 'Rohan Mehta', 'Management', 'Head of Product', true, false, null, 'offline')
 on conflict (email) do nothing;
 
 
 -- employees (7 rows)
-insert into employees (id, email, name, department, role, is_manager, manager_id, status) values
-  ('3c96d6a2-9783-4ab4-a232-72232a9d55ce', 'chandru.p@barm.in', 'Chandru P', 'Engineering', 'Senior Developer', false, '5b1608bc-c8fc-4333-ac47-30cfc0c457f3', 'online'),
-  ('9924e72f-f36a-4c1f-aaea-1057c7850cda', 'deena.s@barm.in', 'Deena Selvakumar', 'Engineering', 'Full Stack Developer', false, '5b1608bc-c8fc-4333-ac47-30cfc0c457f3', 'online'),
-  ('1db0108b-27b2-40c1-af0e-6827fd8be219', 'arun.k@barm.in', 'Arun Kumar', 'AI/ML', 'ML Engineer', false, '5b1608bc-c8fc-4333-ac47-30cfc0c457f3', 'away'),
-  ('3da7d51e-815d-410b-a53b-404dbe04769b', 'priya.s@barm.in', 'Priya Sharma', 'Design', 'UI/UX Designer', false, '5b1608bc-c8fc-4333-ac47-30cfc0c457f3', 'online'),
-  ('a8cfab5e-9e13-4263-a227-6fba2c09a09b', 'vikram.s@barm.in', 'Vikram Singh', 'Product', 'Product Manager', false, '498aeb1a-8c33-4982-a3ba-650229d8989b', 'offline'),
-  ('975d0b5c-1ed3-487f-a59c-819a3feecd5c', 'meera.n@barm.in', 'Meera Nair', 'AI/ML', 'Data Analyst', false, '5b1608bc-c8fc-4333-ac47-30cfc0c457f3', 'online'),
-  ('ea50b8e8-9426-4319-a9e5-2adbd9c5b590', 'riya.menon@barm.in', 'Riya Menon', 'Engineering', 'Associate Engineer', false, '5b1608bc-c8fc-4333-ac47-30cfc0c457f3', 'offline')
+insert into employees (id, email, name, department, role, is_manager, is_admin, manager_id, status) values
+  ('3c96d6a2-9783-4ab4-a232-72232a9d55ce', 'chandru.p@barm.in', 'Chandru P', 'Engineering', 'Senior Developer', false, false, '5b1608bc-c8fc-4333-ac47-30cfc0c457f3', 'online'),
+  ('9924e72f-f36a-4c1f-aaea-1057c7850cda', 'deena.s@barm.in', 'Deena Selvakumar', 'Engineering', 'Full Stack Developer', false, false, '5b1608bc-c8fc-4333-ac47-30cfc0c457f3', 'online'),
+  ('1db0108b-27b2-40c1-af0e-6827fd8be219', 'arun.k@barm.in', 'Arun Kumar', 'AI/ML', 'ML Engineer', false, false, '5b1608bc-c8fc-4333-ac47-30cfc0c457f3', 'away'),
+  ('3da7d51e-815d-410b-a53b-404dbe04769b', 'priya.s@barm.in', 'Priya Sharma', 'Design', 'UI/UX Designer', false, false, '5b1608bc-c8fc-4333-ac47-30cfc0c457f3', 'online'),
+  ('a8cfab5e-9e13-4263-a227-6fba2c09a09b', 'vikram.s@barm.in', 'Vikram Singh', 'Product', 'Product Manager', false, false, '498aeb1a-8c33-4982-a3ba-650229d8989b', 'offline'),
+  ('975d0b5c-1ed3-487f-a59c-819a3feecd5c', 'meera.n@barm.in', 'Meera Nair', 'AI/ML', 'Data Analyst', false, false, '5b1608bc-c8fc-4333-ac47-30cfc0c457f3', 'online'),
+  ('ea50b8e8-9426-4319-a9e5-2adbd9c5b590', 'riya.menon@barm.in', 'Riya Menon', 'Engineering', 'Associate Engineer', false, false, '5b1608bc-c8fc-4333-ac47-30cfc0c457f3', 'offline')
 on conflict (email) do nothing;
 
 
@@ -1622,6 +1622,30 @@ insert into activity_sessions (id, employee_id, start_time, end_time, app_name, 
   ('33067fa2-e145-4457-a93f-53a844563097', '975d0b5c-1ed3-487f-a59c-819a3feecd5c', '2026-10-29T06:15:00.000Z', '2026-10-29T06:20:00.000Z', 'Google Chrome', 'instagram.com', 'unproductive', true, 300000),
   ('1ae6eb4b-e7f2-4f06-aefa-ec6560972f46', '975d0b5c-1ed3-487f-a59c-819a3feecd5c', '2026-10-29T06:20:00.000Z', '2026-10-29T06:36:00.000Z', 'Idle', null, 'neutral', false, 960000)
 on conflict (id) do nothing;
+
+
+-- holidays (3 rows)
+insert into holidays (id, holiday_date, name, created_by) values
+  ('340b3e02-a1d3-4a4b-acf5-ae6c7d0df72c', '2026-10-02', 'Gandhi Jayanti', '5b1608bc-c8fc-4333-ac47-30cfc0c457f3'),
+  ('31142faa-279e-4863-a3a8-a64d33fb4393', '2026-10-20', 'Dussehra', '5b1608bc-c8fc-4333-ac47-30cfc0c457f3'),
+  ('ade610c4-b734-443e-ab0a-b602fd7d6d1d', '2026-11-09', 'Diwali', '5b1608bc-c8fc-4333-ac47-30cfc0c457f3')
+on conflict (holiday_date) do nothing;
+
+
+-- leaves (3 rows)
+insert into leaves (id, employee_id, leave_date, leave_type, note, created_by) values
+  ('6e15c166-b80c-4298-a3f2-999f0d641415', '3da7d51e-815d-410b-a53b-404dbe04769b', '2026-10-15', 'casual', 'Family function', '5b1608bc-c8fc-4333-ac47-30cfc0c457f3'),
+  ('c1ce99da-7324-482f-a929-678b85a6b9c3', '1db0108b-27b2-40c1-af0e-6827fd8be219', '2026-10-26', 'sick', 'Fever', '5b1608bc-c8fc-4333-ac47-30cfc0c457f3'),
+  ('b141eb94-67ed-480a-a41f-1dd243ac70ec', '975d0b5c-1ed3-487f-a59c-819a3feecd5c', '2026-11-03', 'leave', 'Planned leave', '5b1608bc-c8fc-4333-ac47-30cfc0c457f3')
+on conflict (employee_id, leave_date) do nothing;
+
+
+-- monitoring_consents (3 rows)
+insert into monitoring_consents (id, employee_id, policy_version, accepted_at, device) values
+  ('9ada7ad1-1204-4b6b-a277-3f53531fcaf4', '3c96d6a2-9783-4ab4-a232-72232a9d55ce', '1', '2026-10-01T04:30:00Z', 'DEMO-PC'),
+  ('9fc56135-c0b0-4d50-a491-0df01b98b76c', '9924e72f-f36a-4c1f-aaea-1057c7850cda', '1', '2026-10-01T04:30:00Z', 'DEMO-PC'),
+  ('1757cac8-c31f-4a07-ab9e-871aa4845823', '1db0108b-27b2-40c1-af0e-6827fd8be219', '1', '2026-10-01T04:30:00Z', 'DEMO-PC')
+on conflict (employee_id, policy_version) do nothing;
 
 
 -- DEMO PASSWORDS. Everyone gets "myzen123" (except the new hire riya.menon@barm.in = "Welcome@123") so the desktop app and manager login work out of the box.

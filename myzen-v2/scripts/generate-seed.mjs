@@ -91,7 +91,7 @@ const badSites = ['youtube.com', 'instagram.com', 'reddit.com']
 
 const employees = team.map((t) => ({
   id: uid(t.key), email: t.email, name: t.name, department: t.department, role: t.role,
-  is_manager: !!t.isManager, manager_id: managerOf(t) ? uid(managerOf(t)) : null, status: t.status, last_seen: null,
+  is_manager: !!t.isManager, is_admin: t.key === 'manager', manager_id: managerOf(t) ? uid(managerOf(t)) : null, status: t.status, last_seen: null,
 }))
 const punches = [], breaks = [], timesheet = [], dailyStats = [], sessions = []
 
@@ -201,8 +201,14 @@ const manual = [
 for (const [key, d, s, e, h, desc, ok] of manual)
   timesheet.push({ id: uid(`${key}:ts:${d}`), employee_id: uid(key), entry_date: dateStr(d), start_time: s, end_time: e, hours: h, description: desc, entry_type: 'manual', approved: ok })
 
+// holidays, leave, consent (demo)
+const holidays = [['2026-10-02', 'Gandhi Jayanti'], ['2026-10-20', 'Dussehra'], ['2026-11-09', 'Diwali']].map(([d, name]) => ({ id: uid(`holiday:${d}`), holiday_date: d, name, created_by: uid('manager') }))
+const leaves = [['priya', '2026-10-15', 'casual', 'Family function'], ['arun', '2026-10-26', 'sick', 'Fever'], ['meera', '2026-11-03', 'leave', 'Planned leave']]
+  .map(([k, d, type, note]) => ({ id: uid(`leave:${k}:${d}`), employee_id: uid(k), leave_date: d, leave_type: type, note, created_by: uid('manager') }))
+const consents = ['chandru', 'deena', 'arun'].map((k) => ({ id: uid(`consent:${k}`), employee_id: uid(k), policy_version: '1', accepted_at: '2026-10-01T04:30:00Z', device: 'DEMO-PC' }))
+
 // ----------------------------------------------------------------- outputs
-writeFileSync(join(root, 'lib/demoData.json'), JSON.stringify({ employees, dailyStats, punches, breaks, timesheet, sessions }))
+writeFileSync(join(root, 'lib/demoData.json'), JSON.stringify({ employees, dailyStats, punches, breaks, timesheet, sessions, holidays, leaves, consents }))
 
 const q = (v) => (v === null || v === undefined ? 'null' : typeof v === 'number' ? String(v) : typeof v === 'boolean' ? String(v) : `'${String(v).replace(/'/g, "''")}'`)
 const insert = (table, rows, conflict = 'on conflict (id) do nothing') => {
@@ -226,6 +232,9 @@ const sql = [
   insert('timesheet_entries', timesheet),
   insert('daily_stats', dailyStats, 'on conflict (employee_id, stat_date) do nothing'),
   insert('activity_sessions', sessions),
+  insert('holidays', holidays, 'on conflict (holiday_date) do nothing'),
+  insert('leaves', leaves, 'on conflict (employee_id, leave_date) do nothing'),
+  insert('monitoring_consents', consents, 'on conflict (employee_id, policy_version) do nothing'),
   '-- DEMO PASSWORDS. Everyone gets "myzen123" (except the new hire riya.menon@barm.in = "Welcome@123") so the desktop app and manager login work out of the box.',
   '-- DELETE THIS BLOCK or change the passwords (select set_employee_password(email, ...)) before exposing the portal publicly.',
   ...employees.map((e) => `select set_employee_password('${e.email}', '${team.find((t) => t.email === e.email).password || 'myzen123'}');`),
