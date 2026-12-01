@@ -19,7 +19,7 @@ function makeClock(startIso = '2026-10-29T04:00:00Z') {
 
 function makeCore(overrides = {}) {
   const dir = overrides.dir || fs.mkdtempSync(path.join(os.tmpdir(), 'myzen-agent-'))
-  const source = new FakeSource()
+  const source = overrides.source || new FakeSource()
   const now = overrides.now || makeClock()
   const settings = {
     supabaseUrl: '', supabaseAnonKey: '', port: 0, timezone: 'Asia/Kolkata', idleThresholdSeconds: 120,
@@ -35,4 +35,13 @@ function makeCore(overrides = {}) {
   return { core, source, now, dir }
 }
 
-module.exports = { FakeSource, makeClock, makeCore }
+// Advances the clock in monitor-sized steps (the real tick is every few seconds; a single huge jump is deliberately
+// not credited, so a PC that slept is not billed for the night).
+async function run(core, now, ms, stepMs = 5000) {
+  for (let done = 0; done < ms; done += stepMs) {
+    now.advance(Math.min(stepMs, ms - done))
+    await core.monitor.tick()
+  }
+}
+
+module.exports = { FakeSource, makeClock, makeCore, run }

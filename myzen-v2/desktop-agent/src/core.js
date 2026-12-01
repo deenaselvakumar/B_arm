@@ -4,6 +4,7 @@ const { Cloud } = require('./cloud')
 const { ScreenshotManager } = require('./screenshots')
 const { DEMO_ACCOUNTS } = require('./demoAccounts')
 const { CONSENT_TEXT } = require('./consent')
+const { toPayload } = require('./buckets')
 
 const iso = (ms) => (ms ? new Date(ms).toISOString() : null)
 
@@ -24,7 +25,7 @@ function createCore({ dir, settings, source, now = () => Date.now() }) {
   store.consentOk = consentOk
 
   const monitor = new ActivityMonitor({
-    store, source, now,
+    store, source, now, checkIntervalMs: settings.checkIntervalSeconds * 1000,
     getRules: () => store.session?.rules ?? [],
     getIdleThreshold: () => (live() && Number(store.session?.config?.idle_threshold_seconds)) || settings.idleThresholdSeconds,
   })
@@ -56,7 +57,8 @@ function createCore({ dir, settings, source, now = () => Date.now() }) {
       try {
         const p = store.pending()
         // Batches stay under the server caps (agent_sync accepts 1000 sessions / 200 of everything else per call).
-        const batch = { punches: p.punches.slice(0, 200), breaks: p.breaks.slice(0, 200), timesheet: p.timesheet.slice(0, 200), sessions: p.sessions.slice(0, 500), screenshots: p.screenshots.slice(0, 100) }
+        const batch = { punches: p.punches.slice(0, 200), breaks: p.breaks.slice(0, 200), timesheet: p.timesheet.slice(0, 200), sessions: p.sessions.slice(0, 500), screenshots: p.screenshots.slice(0, 100),
+          buckets: p.buckets.slice(0, 250).map((b) => ({ start: b.start, version: b.version, payload: toPayload(b) })) }
         const payload = {
           status: statusOverride || statusNow(),
           machine: settings.machine,
@@ -69,6 +71,7 @@ function createCore({ dir, settings, source, now = () => Date.now() }) {
             category: x.category, active: x.isActive, duration_ms: Math.round(x.durationMs),
           })),
           screenshots: batch.screenshots.map((x) => ({ id: x.id, time: iso(x.time), app: x.app, file: x.file, blurred: !!x.blurred, size: x.size ?? null })),
+          buckets: batch.buckets.map((b) => b.payload).filter(Boolean),
           stats: store.employee ? monitor.getStats() : undefined,
         }
         const { error } = await cloud.sync(store.session.token, payload)
@@ -224,6 +227,7 @@ function createCore({ dir, settings, source, now = () => Date.now() }) {
         idle: monitor.idle ? { since: monitor.idle.since, prompt: !monitor.idle.acked } : null,
         autoStart: api.autoStart.get ? { supported: true, enabled: api.autoStart.get() } : { supported: false, enabled: false },
         screenshots: screenshots.summary(),
+        detection: source.status ? source.status() : { method: 'simulated', tried: [], inputCounters: !!source.getInput },
         serverTime: now(),
       }
     },
@@ -256,6 +260,8 @@ function createCore({ dir, settings, source, now = () => Date.now() }) {
       clearInterval(api._configTimer)
       screenshots.stop()
       monitor.stop()
+      store.save()
+      source.stop?.()
       await Promise.race([syncNow('offline'), new Promise((r) => setTimeout(r, 4000))])
     },
   }

@@ -69,8 +69,9 @@ else {
     const dir = dataDir(app)
     loadEnv(dir)
     const cfg = settings()
-    const source = simulate ? new SimulatedSource({}) : new RealSource({ getIdleSeconds: () => powerMonitor.getSystemIdleTime() })
+    const source = simulate ? new SimulatedSource({}) : new RealSource({ getIdleSeconds: () => powerMonitor.getSystemIdleTime(), dataDir: dir })
     core = createCore({ dir, settings: cfg, source })
+    if (source.init) source.init().catch((e) => console.error('[agent] detection init failed:', e.message))
     try {
       server = await listen(core)
     } catch (e) {

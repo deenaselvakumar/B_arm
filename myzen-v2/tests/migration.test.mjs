@@ -144,3 +144,65 @@ test('portal_activity rolls sessions up per employee/day/app', async () => {
   assert.equal(r.latest[0].app_name, 'Code')
   await db.close()
 })
+
+test('upgrade: 003 on a 001+002 database updates the listed rules in place, keeps custom rules, and is idempotent', async () => {
+  const db = await newDb()
+  await db.exec(read('migrations/001_initial.sql'))
+  await db.exec(read('migrations/002_screenshots_retention.sql'))
+  await db.exec(`insert into app_category_rules (rule_type, pattern, category) values ('app', 'MyCustomTool', 'unproductive'), ('app', 'excel', 'unproductive')`)
+  assert.equal((await q(db, `select category from app_category_rules where pattern = 'Terminal'`))[0].category, 'productive', 'v1 default')
+  await db.exec(read('migrations/003_activity_buckets.sql'))
+  const cat = async (type, p) => (await q(db, `select category from app_category_rules where rule_type = $1 and lower(pattern) = lower($2)`, [type, p]))
+  assert.equal((await cat('app', 'Terminal'))[0].category, 'unproductive', 'existing row updated')
+  for (const p of ['explorer.exe', 'File Explorer', 'cmd.exe', 'powershell.exe', 'pwsh.exe', 'WindowsTerminal.exe', 'Windows Terminal']) assert.equal((await cat('app', p))[0].category, 'unproductive', p)
+  for (const p of ['chrome.exe', 'Google Chrome', 'EXCEL.EXE', 'Microsoft Excel', 'Claude', 'Grok', 'Grok Bot']) assert.equal((await cat('app', p))[0].category, 'productive', p)
+  assert.equal((await cat('domain', 'claude.ai'))[0].category, 'productive')
+  assert.equal((await cat('domain', 'grok.com'))[0].category, 'productive')
+  assert.equal((await cat('title', 'Claude'))[0].category, 'productive')
+  assert.equal((await cat('app', 'MyCustomTool'))[0].category, 'unproductive', 'custom rules untouched')
+  assert.equal((await cat('app', 'excel')).length, 2, 'only the two rows that already existed (Excel, excel): nothing new inserted')
+  assert.ok((await cat('app', 'excel')).every((r) => r.category === 'productive'), 'matched ignoring case')
+  const n = (await q(db, `select count(*)::int c from app_category_rules`))[0].c
+  await db.exec(read('migrations/003_activity_buckets.sql'))
+  assert.equal((await q(db, `select count(*)::int c from app_category_rules`))[0].c, n, 're-run adds nothing')
+  await assert.rejects(db.query(`insert into app_category_rules (rule_type, pattern, category) values ('bogus', 'x', 'neutral')`), /check/)
+  await db.close()
+})
+
+test('agent_sync stores 5-minute buckets, clamps them, replaces on re-sync and derives the daily productivity', async () => {
+  const db = await newDb()
+  await db.exec(read('schema.sql'))
+  const E = '00000000-0000-4000-8000-000000000002'
+  await db.exec(`insert into employees (id, email, name, department, password_hash) values ('${E}', 'e@barm.in', 'Emp', 'Engineering', crypt('password1', gen_salt('bf', 4)))`)
+  const call = (sql, p) => as(db, 'anon', async () => (await db.query(sql, p)).rows[0].r)
+  const tok = (await call(`select agent_login('e@barm.in', 'password1', 'pc') r`)).token
+  const base = Date.parse('2026-10-29T04:00:00Z') // 09:30 IST
+  const b = (i, o) => ({ bucket_start: new Date(base + i * 300000 + 7000).toISOString(), app_seconds: { Code: 300 }, keystrokes: 200, mouse_events: 30, active_seconds: 300, idle_seconds: 0, productive_seconds: 300, neutral_seconds: 0, unproductive_seconds: 0, score: 100, input_tracked: true, ...o })
+  const sync = (buckets, extra = {}) => call(`select agent_sync($1, $2::jsonb) r`, [tok, JSON.stringify({ status: 'online', buckets, ...extra })])
+  assert.equal((await sync([b(0), b(1, { score: 50 }), b(2, { score: 0, active_seconds: 0, idle_seconds: 300, productive_seconds: 0, app_seconds: { Idle: 300 }, keystrokes: 0, mouse_events: 0 })])).ok, true)
+  const rows = await q(db, `select bucket_start, score::float s, keystrokes from activity_buckets order by bucket_start`)
+  assert.equal(rows.length, 3)
+  assert.equal(new Date(rows[0].bucket_start).getTime(), base, 'aligned to 5 minutes')
+  let d = (await q(db, `select stat_date::text d, productivity_percentage::float p, score_minutes::float sm, bucket_minutes::float bm, keystrokes k from daily_stats`))[0]
+  assert.equal(d.d, '2026-10-29'); assert.equal(d.p, 50, '(100 + 50 + 0) / 3 time-weighted'); assert.equal(d.bm, 15); assert.equal(d.sm, 7.5); assert.equal(d.k, 400)
+
+  await sync([b(1, { score: 90 })])
+  assert.equal((await q(db, `select count(*)::int c from activity_buckets`))[0].c, 3, 'unique per bucket: replaced, not duplicated')
+  assert.equal((await q(db, `select score::float s from activity_buckets where keystrokes = 200 order by bucket_start offset 1 limit 1`))[0].s, 90)
+  await sync([], { stats: { date: '2026-10-29', online: 15, active: 10, productive: 10, unproductive: 0, idle: 5, breaks: 0, pct: 12 } })
+  d = (await q(db, `select productivity_percentage::float p from daily_stats`))[0]
+  assert.equal(d.p, Math.round(((100 + 90 + 0) / 3) * 100) / 100, 'once buckets exist, the agent-sent pct does not overwrite the bucket-derived one')
+
+  await sync([b(5, { score: 500, keystrokes: -4, active_seconds: 9999, app_seconds: 'nope' })])
+  const c = (await q(db, `select score::float s, keystrokes k, active_seconds a, app_seconds from activity_buckets order by bucket_start desc limit 1`))[0]
+  assert.deepEqual([c.s, c.k, c.a, c.app_seconds], [100, 0, 300, {}], 'clamped and sanitised')
+  assert.equal((await sync(Array.from({ length: 301 }, (_, i) => b(i)))).error, 'payload_too_large')
+  assert.equal((await call(`select agent_sync('bad', '{}'::jsonb) r`)).error, 'unauthorized')
+
+  await db.exec(`insert into activity_buckets (employee_id, bucket_start, score) values ('${E}', now() - interval '100 days', 10)`)
+  const r = await as(db, 'service_role', async () => (await db.query('select run_retention() r')).rows[0].r)
+  assert.equal(r.buckets_deleted, 1)
+  assert.equal((await q(db, `select count(*)::int c from daily_stats`))[0].c, 1, 'daily summary kept')
+  await as(db, 'anon', async () => { assert.equal((await db.query('select * from activity_buckets')).rows.length, 0, 'RLS: the public key sees no buckets') })
+  await db.close()
+})

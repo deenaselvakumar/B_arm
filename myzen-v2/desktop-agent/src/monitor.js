@@ -1,5 +1,6 @@
 const { randomUUID } = require('crypto')
 const { categorize, toHost } = require('./rules')
+const { bucketStart, BUCKET_MS, summarize, addToBucket } = require('./buckets')
 
 const ROTATE_MS = 5 * 60 * 1000 // close/reopen long sessions so they sync to the portal while still in progress
 const MIN_SESSION_MS = 1000
@@ -7,7 +8,7 @@ const MIN_SESSION_MS = 1000
 // Samples the foreground app + idle timer. It records only while the employee is punched in and not on a
 // break, so nothing is observed off the clock.
 class ActivityMonitor {
-  constructor({ store, source, getRules, getIdleThreshold, now = () => Date.now() }) {
+  constructor({ store, source, getRules, getIdleThreshold, now = () => Date.now(), checkIntervalMs = 5000 }) {
     this.store = store
     this.source = source
     this.getRules = getRules
@@ -18,6 +19,8 @@ class ActivityMonitor {
     this.busy = false
     this.idle = null // { since, acked } while the employee has been idle past the threshold
     this.idleListeners = []
+    this.lastTickAt = null
+    this.maxGapMs = Math.max(3 * checkIntervalMs, 15000) // a longer gap (sleep, suspended process) is not credited
   }
 
   onIdlePrompt(fn) { this.idleListeners.push(fn) }
@@ -25,25 +28,46 @@ class ActivityMonitor {
   // Called when the employee says "Yes, I'm still working" (dismisses the prompt; the idle time stays recorded).
   ackIdle() { if (this.idle) this.idle.acked = true }
 
+  // Adds the time since the previous tick to the 5-minute bucket(s) it covers. A tick that straddles a boundary is
+  // split by time; the input counters go to the bucket that contains "now".
+  account(t, dt, app, category, input) {
+    if (dt <= 0) return
+    let from = t - dt
+    while (from < t) {
+      const bs = bucketStart(from)
+      const end = Math.min(t, bs + BUCKET_MS)
+      const last = end >= t
+      addToBucket(this.store.bucketFor(bs), { ms: end - from, app, category, input: last ? input : input ? { keys: 0, clicks: 0, scroll: 0, moveSecs: 0 } : null })
+      from = end
+    }
+    this.store.saveSoon(t)
+  }
+
   async tick() {
     if (this.busy) return
     this.busy = true
     try {
-      if (!this.store.isTracking()) { this.idle = null; return this.closeCurrent() }
+      // Always drain the input counters so keys typed while off the clock are never credited to the next stretch.
+      const input = this.source.getInput?.() ?? null
+      if (!this.store.isTracking()) { this.idle = null; this.lastTickAt = null; return this.closeCurrent() }
       const idleFor = this.source.getIdleSeconds()
       const active = idleFor < this.getIdleThreshold()
       if (!active && !this.idle) {
         this.idle = { since: this.now() - idleFor * 1000, acked: false }
         for (const fn of this.idleListeners) { try { fn(this.idle) } catch {} }
       } else if (active) this.idle = null
-      let app = 'Idle', host = null
+      let app = 'Idle', host = null, category = 'neutral'
       if (active) {
-        const w = await this.source.getActiveWindow()
-        app = w?.app || 'Unknown'
+        const w = (await this.source.getActiveWindow()) || null
+        app = w?.app || w?.exe || 'Unknown'
         host = toHost(w?.url)
+        category = categorize(this.getRules(), { app: w?.app, exe: w?.exe, title: w?.title }, host)
       }
-      const key = `${active}|${app}|${host ?? ''}`
       const t = this.now()
+      const dt = this.lastTickAt == null ? 0 : Math.min(Math.max(0, t - this.lastTickAt), this.maxGapMs)
+      this.lastTickAt = t
+      this.account(t, dt, app, category, input)
+      const key = `${active}|${app}|${host ?? ''}|${category}`
       if (this.current && this.current.key === key && t - this.current.startTime < ROTATE_MS) return
       // The idle clock started `idleFor` seconds ago, so the switch to idle is back-dated to that moment
       // (never before the previous session began): the quiet minutes are not credited to the last app.
@@ -52,7 +76,7 @@ class ActivityMonitor {
       this.closeCurrent(at)
       this.current = {
         key, id: randomUUID(), startTime: at, app, url: host, isActive: active,
-        category: active ? categorize(this.getRules(), app, host) : 'neutral',
+        category: active ? category : 'neutral',
       }
     } finally {
       this.busy = false
@@ -107,26 +131,48 @@ class ActivityMonitor {
     return { day, count: rows.length, byCategory, topApps, logs: rows }
   }
 
-  // Minutes for one day. productivity = productive time / online (tracked) time, as the product spec defines it.
+  // Minutes for one day. With 5-minute buckets (the normal case) productivity is the time-weighted average of the
+  // bucket scores (see buckets.js); a day recorded by an older agent has only sessions, so it falls back to
+  // productive time / online time.
   getStats(day = this.store.dayOf(this.now())) {
+    const r = Math.round
+    const breaks = this.store.data.breaks
+      .filter((b) => this.store.dayOf(b.start) === day)
+      .reduce((a, b) => a + (b.minutes ?? Math.max(0, ((b.end ?? this.now()) - b.start) / 60000)), 0)
+    const buckets = this.store.bucketsForDay(day)
+    if (buckets.length) {
+      const m = summarize(buckets)
+      return {
+        date: day, online: r(m.trackedSeconds / 60), active: r(m.activeSeconds / 60), productive: r(m.productiveSeconds / 60),
+        unproductive: r(m.unproductiveSeconds / 60), idle: r(m.idleSeconds / 60), breaks: r(breaks), pct: m.pct,
+        scored: true, bucketMinutes: +(m.trackedSeconds / 60).toFixed(2), scoreMinutes: +(m.scoreSeconds / 60).toFixed(2),
+        keystrokes: m.keystrokes, mouseEvents: m.mouseEvents,
+      }
+    }
     const rows = this.store.data.sessions
       .filter((s) => this.store.dayOf(s.startTime) === day)
       .map((s) => ({ ms: s.durationMs, active: s.isActive, cat: s.category }))
     const c = this.current
     if (c && this.store.dayOf(c.startTime) === day) rows.push({ ms: this.now() - c.startTime, active: c.isActive, cat: c.category })
-    const min = (f) => rows.filter(f).reduce((a, r) => a + r.ms, 0) / 60000
+    const min = (f) => rows.filter(f).reduce((a, x) => a + x.ms, 0) / 60000
     const online = min(() => true)
-    const active = min((r) => r.active)
-    const productive = min((r) => r.active && r.cat === 'productive')
-    const unproductive = min((r) => r.active && r.cat === 'unproductive')
-    const breaks = this.store.data.breaks
-      .filter((b) => this.store.dayOf(b.start) === day)
-      .reduce((a, b) => a + (b.minutes ?? Math.max(0, ((b.end ?? this.now()) - b.start) / 60000)), 0)
-    const r = Math.round
+    const active = min((x) => x.active)
+    const productive = min((x) => x.active && x.cat === 'productive')
+    const unproductive = min((x) => x.active && x.cat === 'unproductive')
     return {
       date: day, online: r(online), active: r(active), productive: r(productive), unproductive: r(unproductive),
       idle: r(online - active), breaks: r(breaks), pct: online > 0 ? +((productive / online) * 100).toFixed(2) : 0,
+      scored: false,
     }
+  }
+
+  // 5-minute timeline for the agent window / diagnostics: [{ start, score, keys, mouse, idle }].
+  getTimeline(day = this.store.dayOf(this.now())) {
+    const { scoreBucket } = require('./buckets')
+    return this.store.bucketsForDay(day).map((b) => {
+      const s = scoreBucket(b)
+      return { start: b.start, score: s.score, tracked: s.trackedSeconds, keys: b.keys, mouse: b.mouse, idle: s.idleBucket }
+    })
   }
 }
 

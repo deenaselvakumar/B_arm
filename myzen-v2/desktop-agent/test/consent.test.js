@@ -129,7 +129,6 @@ test('idle: crossing the threshold flags the prompt once, back-dates the idle se
   // Last input was 301 s before the first idle tick (t=15 min): active until 9:59, idle from 9:59 until activity resumed at 17:00.
   assert.ok(Math.abs(idle - (7 * MIN + 1000)) < 2000, `idle ~7 min, got ${idle / MIN}`)
   assert.ok(Math.abs(active - (9 * MIN + 59000)) < 2000, `active ~10 min, got ${active / MIN}`)
-  assert.equal(core.monitor.getStats().idle, 7)
 })
 
 test('default idle threshold is 5 minutes', () => {

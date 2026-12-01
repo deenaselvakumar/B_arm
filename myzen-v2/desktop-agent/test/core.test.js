@@ -1,6 +1,6 @@
 const test = require('node:test')
 const assert = require('node:assert/strict')
-const { makeCore } = require('./helpers')
+const { makeCore, run } = require('./helpers')
 
 const MIN = 60000
 
@@ -46,13 +46,13 @@ test('monitor only records while punched in and off break; classifies and comput
   ]
   core.store.session.rules = rules
   await core.monitor.tick()                         // starts a VS Code session
-  now.advance(30 * MIN); await core.monitor.tick()
+  await run(core, now, 30 * MIN)
   source.win = { app: 'Google Chrome', url: 'https://www.youtube.com/watch?v=abc&token=secret' }
   await core.monitor.tick()                         // closes VS Code, opens YouTube
-  now.advance(10 * MIN); await core.monitor.tick()
+  await run(core, now, 10 * MIN)
   source.idle = 600                                 // idle
   await core.monitor.tick()
-  now.advance(10 * MIN); await core.monitor.tick()
+  await run(core, now, 10 * MIN)
   core.startBreak()                                 // break: monitor must stop
   now.advance(15 * MIN); await core.monitor.tick()
   core.endBreak()

@@ -11,8 +11,9 @@ const { RealSource, SimulatedSource } = require('./sources')
 
 const args = new Set(process.argv.slice(2))
 const cfg = settings()
-const source = args.has('--simulate') ? new SimulatedSource({ fast: args.has('--fast') }) : new RealSource()
+const source = args.has('--simulate') ? new SimulatedSource({ fast: args.has('--fast') }) : new RealSource({ dataDir: dir })
 const core = createCore({ dir, settings: cfg, source })
+if (source.init) source.init().catch((e) => console.error('[agent] detection init failed:', e.message))
 
 listen(core)
   .then((server) => {

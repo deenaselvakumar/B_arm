@@ -2,6 +2,7 @@ const fs = require('fs')
 const path = require('path')
 const { randomUUID } = require('crypto')
 const { EventEmitter } = require('events')
+const { bucketStart, emptyBucket } = require('./buckets')
 
 class RuleError extends Error {
   constructor(message, code = 409) {
@@ -10,7 +11,7 @@ class RuleError extends Error {
   }
 }
 
-const EMPTY = () => ({ session: null, punches: [], breaks: [], timesheet: [], sessions: [], screenshots: [], demoConsents: {} })
+const EMPTY = () => ({ session: null, punches: [], breaks: [], timesheet: [], sessions: [], screenshots: [], buckets: {}, demoConsents: {} })
 const RETAIN_MS = 14 * 86400000
 
 // Local source of truth for attendance + activity. Every row carries `synced`; the cloud loop pushes the
@@ -29,12 +30,23 @@ class Store extends EventEmitter {
     const cutoff = this.now() - RETAIN_MS
     this.data.sessions = this.data.sessions.filter((s) => !s.synced || s.startTime >= cutoff)
     this.data.screenshots = this.data.screenshots.filter((s) => !s.synced || s.time >= cutoff)
+    const keep = this.now() - 7 * 86400000
+    for (const [k, b] of Object.entries(this.data.buckets || {})) if (b.synced && b.start < keep) delete this.data.buckets[k]
+    this.data.buckets ||= {}
+    this.lastSaveAt = 0
+  }
+
+  // Buckets change every tick; writing the whole state file each time would be wasteful, so persist them at most
+  // every 30 s (and on every other save, flush and stop).
+  saveSoon(now = this.now()) {
+    if (now - this.lastSaveAt >= 30000) this.save()
   }
 
   save() {
     const tmp = this.file + '.tmp'
     fs.writeFileSync(tmp, JSON.stringify(this.data))
     fs.renameSync(tmp, this.file)
+    this.lastSaveAt = this.now()
   }
 
   dayOf(ts) {
@@ -160,6 +172,22 @@ class Store extends EventEmitter {
     this.save()
   }
 
+  bucketFor(start) {
+    return (this.data.buckets[start] ||= emptyBucket(start))
+  }
+
+  bucketsForDay(day) {
+    return Object.values(this.data.buckets).filter((b) => this.dayOf(b.start) === day).sort((a, b) => a.start - b.start)
+  }
+
+  // An unsynced bucket is only "waiting" once it is closed (its 5 minutes are over) or tracking has stopped; the one
+  // still filling up is sent along with every sync but does not block logout or show up as a backlog.
+  pendingBuckets(includeOpen = false) {
+    const open = bucketStart(this.now())
+    const stopped = !this.isTracking()
+    return Object.values(this.data.buckets).filter((b) => !b.synced && (includeOpen || stopped || b.start < open)).sort((a, b) => a.start - b.start)
+  }
+
   addScreenshot(row) {
     this.data.screenshots.push({ ...row, synced: false })
     this.save()
@@ -167,17 +195,21 @@ class Store extends EventEmitter {
 
   pending() {
     const u = (a) => a.filter((x) => !x.synced)
-    return { punches: u(this.data.punches), breaks: u(this.data.breaks), timesheet: u(this.data.timesheet), sessions: u(this.data.sessions), screenshots: u(this.data.screenshots) }
+    return { punches: u(this.data.punches), breaks: u(this.data.breaks), timesheet: u(this.data.timesheet), sessions: u(this.data.sessions), screenshots: u(this.data.screenshots), buckets: this.pendingBuckets(true) }
   }
   pendingCount() {
     const p = this.pending()
-    return p.punches.length + p.breaks.length + p.timesheet.length + p.sessions.length + p.screenshots.length
+    return p.punches.length + p.breaks.length + p.timesheet.length + p.sessions.length + p.screenshots.length + this.pendingBuckets(false).length
   }
   markSynced(p) {
     for (const k of ['punches', 'breaks', 'timesheet', 'sessions', 'screenshots']) {
       if (!p[k]) continue
       const ids = new Set(p[k].map((x) => x.id))
       for (const row of this.data[k]) if (ids.has(row.id)) row.synced = true
+    }
+    for (const x of p.buckets ?? []) {
+      const b = this.data.buckets[x.start]
+      if (b && b.version === x.version) b.synced = true // changed since it was sent: stays queued
     }
     this.save()
   }
