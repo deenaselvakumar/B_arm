@@ -24,9 +24,19 @@ export function imageKind(b: Uint8Array): { ext: 'png' | 'jpg'; type: string } |
 }
 
 export async function orgConfig() {
-  const { data } = await serviceClient().from('system_config').select('config_key,config_value').in('config_key', ['screenshots_enabled', 'screenshot_teams'])
+  const keys = ['screenshots_enabled', 'screenshot_teams', 'screenshot_blur', 'screenshot_blur_teams', 'monitoring_policy_version']
+  const { data } = await serviceClient().from('system_config').select('config_key,config_value').in('config_key', keys)
   const c = Object.fromEntries((data ?? []).map((r: { config_key: string; config_value: string }) => [r.config_key, r.config_value]))
-  let teams: string[] = []
-  try { teams = JSON.parse(c.screenshot_teams || '[]') } catch { /* treated as empty */ }
-  return { enabled: c.screenshots_enabled === 'true', teams }
+  const list = (v?: string) => { try { const a = JSON.parse(v || '[]'); return Array.isArray(a) ? a.map(String) : [] } catch { return [] as string[] } }
+  const blurTeams = list(c.screenshot_blur_teams)
+  return {
+    enabled: c.screenshots_enabled === 'true',
+    teams: list(c.screenshot_teams),
+    blurAll: c.screenshot_blur === 'on' || blurTeams.includes('*'),
+    blurTeams,
+    policyVersion: c.monitoring_policy_version || '1',
+  }
 }
+
+export const blurRequired = (cfg: Awaited<ReturnType<typeof orgConfig>>, department: string | null) =>
+  cfg.blurAll || (!!department && cfg.blurTeams.includes(department))

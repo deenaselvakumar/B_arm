@@ -43,7 +43,9 @@ class ScreenshotManager {
     const emp = this.getEmployee()
     let blurTeams = []
     try { blurTeams = JSON.parse(server.screenshot_blur_teams || '[]') } catch {}
-    const blur = s.blur ?? (server.screenshot_blur === 'on' || blurTeams.includes('*') || (!!emp && blurTeams.includes(emp.department)))
+    // SCREENSHOT_BLUR=true adds blur on this PC; it can never remove an org/team blur requirement (the portal enforces it too).
+    const orgBlur = server.screenshot_blur === 'on' || blurTeams.includes('*') || (!!emp && blurTeams.includes(emp.department))
+    const blur = s.blur === true || orgBlur
     return {
       quality: s.quality || Number(server.screenshot_quality) || 60,
       maxWidth: s.maxWidth || Number(server.screenshot_max_width) || 1280,

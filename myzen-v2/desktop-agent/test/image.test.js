@@ -94,7 +94,7 @@ test('capture pipeline: stored file is a compressed JPEG with size and blurred f
   assert.equal(row.blurred, false)
 })
 
-test('blur is applied from env, from org config and per team; env=false cannot be overridden by the org', async () => {
+test('blur is applied from env, from org config and per team; env cannot weaken the org setting', async () => {
   const org = (cfg) => ({ ...cfg })
   const run = async (screens, config, dept = 'Engineering') => {
     const { core } = shotsCore(screens)
@@ -113,7 +113,7 @@ test('blur is applied from env, from org config and per team; env=false cannot b
   assert.equal(await run({}, org({ screenshot_blur_teams: '["Engineering"]' })), true, 'per-team')
   assert.equal(await run({}, org({ screenshot_blur_teams: '["Sales"]' })), false, 'other team unaffected')
   assert.equal(await run({ blur: true }, org({})), true, 'SCREENSHOT_BLUR=true on this PC')
-  assert.equal(await run({ blur: false }, org({ screenshot_blur: 'on' })), false, 'explicit env wins on this PC')
+  assert.equal(await run({ blur: false }, org({ screenshot_blur: 'on' })), true, 'SCREENSHOT_BLUR=false cannot remove an org requirement')
 })
 
 test('org quality/max-width settings reach the encoder; env overrides them', async () => {

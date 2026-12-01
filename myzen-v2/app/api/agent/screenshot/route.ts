@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { serviceClient, supabaseConfigured } from '@/lib/data.server'
-import { BUCKET, MAX_BYTES, MAX_PER_DAY, UUID_RE, imageKind, orgConfig } from '@/lib/shots.server'
+import { BUCKET, MAX_BYTES, MAX_PER_DAY, UUID_RE, blurRequired, imageKind, orgConfig } from '@/lib/shots.server'
 
 export const dynamic = 'force-dynamic'
 
@@ -32,6 +32,11 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ error: 'Screenshots are not enabled for this employee.' }, { status: 403 })
   }
 
+  const { data: consented } = await sb.rpc('has_current_consent', { p_employee: empId })
+  if (!consented) return NextResponse.json({ error: 'The employee has not accepted the current monitoring policy.' }, { status: 403 })
+  const blurred = req.headers.get('x-blurred') === '1'
+  if (blurRequired(cfg, emp.department) && !blurred) return NextResponse.json({ error: 'Blur is required for this team; the agent must blur before upload.' }, { status: 409 })
+
   const bytes = new Uint8Array(await req.arrayBuffer())
   if (bytes.length === 0 || bytes.length > MAX_BYTES) return NextResponse.json({ error: 'Image too large or empty' }, { status: 413 })
   const kind = imageKind(bytes)
@@ -51,7 +56,7 @@ export async function POST(req: NextRequest) {
 
   const row = {
     id: shotId, employee_id: empId, storage_path: path, captured_at: capturedAt.toISOString(),
-    app_name: appName(req.headers.get('x-app')), uploaded: true, blurred: false,
+    app_name: appName(req.headers.get('x-app')), uploaded: true, blurred, size_bytes: bytes.length,
   }
   const { error } = await sb.from('screenshots').upsert(row, { onConflict: 'id' })
   if (error) return NextResponse.json({ error: `Database error: ${error.message}` }, { status: 502 })
