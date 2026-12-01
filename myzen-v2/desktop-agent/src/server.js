@@ -58,6 +58,14 @@ function createServer(core) {
   }))
   app.get('/api/logs', wrap((req) => core.logs(/^\d{4}-\d{2}-\d{2}$/.test(req.query.day || '') ? req.query.day : undefined)))
   app.post('/api/sync', wrap(async () => { await core.syncNow(); return core.state() }))
+  app.post('/api/consent/accept', wrap(() => core.acceptConsent()))
+  app.post('/api/idle/ack', wrap(() => { core.ackIdle(); return core.state() }))
+  app.get('/api/autostart', wrap(() => core.state().autoStart))
+  app.post('/api/autostart', wrap((req) => {
+    if (!core.autoStart.set) throw new RuleError('Auto-start is only available in the installed desktop app.', 400)
+    core.autoStart.set(!!req.body?.enabled)
+    return core.state().autoStart
+  }))
   app.get('/api/screenshots', wrap(() => {
     if (!core.store.employee) throw new RuleError('Please log in first.', 401)
     return { ...core.screenshots.summary(), items: core.store.data.screenshots.slice(-50).reverse().map(({ id, time, app, synced }) => ({ id, time, app, synced })) }

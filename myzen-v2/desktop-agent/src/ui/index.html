@@ -58,6 +58,9 @@
   .kv { display:flex; justify-content:space-between; gap:10px; padding:7px 0; border-bottom:1px solid var(--line); font-size:13px; } .kv span:first-child { color:var(--mute); } .kv span:last-child { text-align:right; user-select:text; }
   ul.plain { padding-left:18px; margin:6px 0; } ul.plain li { margin:4px 0; font-size:13px; }
   #loginHint { color:var(--mute); font-size:12px; }
+  #idleBar { flex:none; margin:8px 12px 0; padding:10px 12px; border-radius:8px; background:#46330c; color:#fde68a; font-size:13px; display:flex; align-items:center; justify-content:space-between; gap:10px; }
+  #idleBar button { background:var(--amber); color:#1c1c1e; border:0; border-radius:6px; padding:6px 10px; font:inherit; font-weight:600; cursor:pointer; white-space:nowrap; }
+  .toggle { background:#000; color:var(--ink); border:1px solid var(--line); border-radius:99px; padding:3px 12px; font:inherit; font-size:12px; cursor:pointer; } .toggle.on { background:var(--teal); color:#04201c; border-color:var(--teal); }
 </style>
 </head>
 <body>
@@ -70,6 +73,7 @@
   </span>
 </header>
 <div id="msg"></div>
+<div id="idleBar" class="hidden"><span id="idleText">Are you still working?</span><button id="idleAck" type="button">Yes, I am working</button></div>
 
 <main id="login" class="hidden">
   <div class="view" style="margin-top:30px">
@@ -100,6 +104,14 @@
   </div>
   <button class="btn signout" id="logoutBtn">Sign out</button>
 </main>
+
+<main id="consent" class="hidden"><div class="view">
+  <h2 id="consentTitle" style="font-size:16px">Monitoring notice</h2>
+  <ul class="plain" id="consentPoints"></ul>
+  <p class="mute">Policy version <b id="consentVersion"></b> &middot; this computer: <b id="consentDevice"></b></p>
+  <button class="btn primary" id="consentAccept" type="button">I understand and accept</button>
+  <button class="btn" id="consentDecline" type="button" style="width:100%;height:36px;margin-top:8px;background:transparent;border:1px solid var(--line);color:var(--mute)">Not now: sign out</button>
+</div></main>
 
 <main id="logtime" class="hidden"><div class="view">
   <h2><button class="back" data-back>&larr; Back</button> Log time</h2>
@@ -146,6 +158,8 @@
     <li>Anything while you are punched out or on a break.</li>
     <li>Screenshots, unless your company has switched them on for your team (currently: <b id="infoShots">off</b>).</li>
   </ul>
+  <h2 style="margin-top:12px">Monitoring notice you accepted</h2>
+  <ul class="plain" id="infoNotice"></ul>
 </div></main>
 
 <footer>
@@ -160,7 +174,7 @@
 <script>
 const $ = (id) => document.getElementById(id)
 const TZ = 'Asia/Kolkata'
-const VIEWS = ['login', 'home', 'logtime', 'logs', 'settings', 'info']
+const VIEWS = ['login', 'consent', 'home', 'logtime', 'logs', 'settings', 'info']
 let st = null
 let view = 'home'
 let base = null
@@ -182,12 +196,16 @@ async function api(path, body) {
 }
 
 function show(v) {
-  view = st && !st.employee ? 'login' : v
+  view = st && !st.employee ? 'login' : st?.consent?.required ? 'consent' : v
   VIEWS.forEach((x) => $(x).classList.toggle('hidden', x !== view))
   if (view === 'logtime') loadHistory()
   if (view === 'logs') loadLogs()
   if (view === 'settings') renderSettings()
-  if (view === 'info') { $('ver').textContent = st?.version || ''; $('infoShots').textContent = st?.screenshots?.enabled ? 'ON for your team' : 'off' }
+  if (view === 'info') {
+    $('ver').textContent = st?.version || ''; $('infoShots').textContent = st?.screenshots?.enabled ? 'ON for your team' : 'off'
+    $('infoNotice').innerHTML = (st?.consent?.points || []).map((p) => `<li>${esc(p)}</li>`).join('')
+  }
+  if (view === 'consent') renderConsent()
 }
 
 function tick() {
@@ -210,7 +228,10 @@ function render() {
     if (view !== 'login') show('login')
     return
   }
+  if (s.consent?.required) { if (view !== 'consent') show('consent') } else if (view === 'consent') show('home')
   if (view === 'login') show('home')
+  $('idleBar').classList.toggle('hidden', !s.idle?.prompt)
+  if (s.idle?.prompt) $('idleText').textContent = `Are you still working? No keyboard or mouse activity since ${t(s.idle.since)}. This time is counted as idle.`
   base = { workedMs: s.totals.workedMs, breakMs: s.totals.breakMs, at: Date.now() }
   const label = !s.punchedIn ? 'Punched out: nothing is recorded' : s.onBreak ? 'On break: not recording' : 'Recording: app and idle time'
   $('rec').className = `rec ${s.tracking ? 'on' : s.onBreak ? 'pause' : ''}`
@@ -237,6 +258,15 @@ function render() {
   tick()
 }
 
+function renderConsent() {
+  const c = st?.consent
+  if (!c) return
+  $('consentTitle').textContent = c.title
+  $('consentPoints').innerHTML = c.points.map((p) => `<li>${esc(p)}</li>`).join('')
+  $('consentVersion').textContent = c.version
+  $('consentDevice').textContent = st.machine
+}
+
 function renderSettings() {
   if (!st) return
   const sh = st.screenshots || {}
@@ -247,10 +277,14 @@ function renderSettings() {
     ['Sync', st.mode !== 'supabase' ? 'n/a' : st.sync?.error ? st.sync.error : st.pending ? `${st.pending} waiting` : st.sync?.at ? `Up to date (${t(st.sync.at)})` : 'Up to date'],
     ['Idle after', `${st.idleThresholdSeconds} seconds`],
     ['Computer', st.machine],
+    ['Monitoring policy', `Accepted (version ${st.consent?.version || '1'})`],
     ['Screenshots', sh.enabled ? `ON every ${sh.intervalMinutes} min while working (${sh.todayCount} today)` : `Off (${sh.reason || 'default'})`],
   ]
   if (sh.enabled && sh.upload) rows.push(['Screenshot upload', !sh.upload.configured ? 'Metadata only (MYZEN_PORTAL_URL not set)' : `${sh.upload.uploaded} uploaded, ${sh.upload.waiting} waiting${sh.upload.failed ? `, ${sh.upload.failed} rejected` : ''}`])
-  $('settingsRows').innerHTML = rows.map(([k, v]) => `<div class="kv"><span>${esc(k)}</span><span>${esc(v)}</span></div>`).join('')
+  $('settingsRows').innerHTML = rows.map(([k, v]) => `<div class="kv"><span>${esc(k)}</span><span>${esc(v)}</span></div>`).join('') +
+    (st.autoStart?.supported ? `<div class="kv"><span>Start when I log in to Windows</span><span><button class="toggle ${st.autoStart.enabled ? 'on' : ''}" id="autoStartBtn" type="button">${st.autoStart.enabled ? 'On' : 'Off'}</button></span></div>` : '')
+  const ab = $('autoStartBtn')
+  if (ab) ab.onclick = () => act(() => api('/api/autostart', { enabled: !st.autoStart.enabled }))
 }
 
 async function refresh() {
@@ -297,6 +331,9 @@ $('logBtn').addEventListener('click', () => show('logtime'))
 $('logsChip').addEventListener('click', () => show('logs'))
 $('footLogs').addEventListener('click', () => show('logs'))
 $('footShots').addEventListener('click', () => show('settings'))
+$('idleAck').addEventListener('click', () => act(() => api('/api/idle/ack', {})))
+$('consentAccept').addEventListener('click', () => act(() => api('/api/consent/accept', {}), 'Thank you. Your consent was recorded.'))
+$('consentDecline').addEventListener('click', async () => { await api('/api/logout', { force: true }).catch((x) => flash(x.message)); show('home'); await refresh() })
 $('infoBtn').addEventListener('click', () => show('info'))
 $('setBtn').addEventListener('click', () => show('settings'))
 document.querySelectorAll('[data-back]').forEach((b) => b.addEventListener('click', () => show('home')))

@@ -77,7 +77,8 @@ function fakePortal(handler) {
 function liveWithPortal(portalUrl) {
   const ctx = makeCore({ settings: { portalUrl, screenshots: { enabled: true, teams: ['*'], intervalMinutes: 10 } } })
   ctx.core.cloud.enabled = true
-  ctx.core.cloud.login = async () => ({ data: { token: 'tok-123', employee: { id: 'e1', name: 'Deena', email: 'd@x.in', department: 'Engineering' }, rules: [], config: { screenshots_enabled: 'true', screenshot_teams: '["*"]' } } })
+  ctx.core.cloud.login = async () => ({ data: { token: 'tok-123', employee: { id: 'e1', name: 'Deena', email: 'd@x.in', department: 'Engineering' }, rules: [], consent: { version: '1', accepted: true }, config: { screenshots_enabled: 'true', screenshot_teams: '["*"]' } } })
+  ctx.core.cloud.acceptConsent = async () => ({ data: { ok: true } })
   ctx.core.cloud.history = async () => ({ data: {} })
   ctx.core.cloud.sync = async () => ({ data: { ok: true } })
   ctx.core.cloud.logout = async () => ({ data: null })
@@ -85,7 +86,7 @@ function liveWithPortal(portalUrl) {
   return ctx
 }
 
-test('upload: sends the PNG with the agent token, then deletes the local copy', async () => {
+test('upload: sends the compressed JPEG with the agent token, then deletes the local copy', async () => {
   const portal = await fakePortal(() => ({ status: 200, body: { ok: true } }))
   try {
     const { core, dir } = liveWithPortal(portal.url)
@@ -100,7 +101,8 @@ test('upload: sends the PNG with the agent token, then deletes the local copy', 
     assert.equal(c.url, '/api/agent/screenshot')
     assert.equal(c.headers.authorization, 'Bearer tok-123')
     assert.equal(c.headers['x-shot-id'], core.store.data.screenshots[0].id)
-    assert.deepEqual(c.body, PNG)
+    assert.deepEqual([...c.body.subarray(0, 2)], [0xff, 0xd8], 'uploaded as a compressed JPEG, not the raw PNG')
+    assert.equal(c.headers['x-blurred'], '0')
     assert.equal(fs.readdirSync(path.join(dir, 'screenshots')).length, 0, 'local copy removed after upload')
     assert.equal(core.state().screenshots.upload.uploaded, 1)
   } finally { portal.server.close() }

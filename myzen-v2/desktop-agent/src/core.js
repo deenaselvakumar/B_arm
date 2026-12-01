@@ -3,6 +3,7 @@ const { ActivityMonitor } = require('./monitor')
 const { Cloud } = require('./cloud')
 const { ScreenshotManager } = require('./screenshots')
 const { DEMO_ACCOUNTS } = require('./demoAccounts')
+const { CONSENT_TEXT } = require('./consent')
 
 const iso = (ms) => (ms ? new Date(ms).toISOString() : null)
 
@@ -10,7 +11,17 @@ function createCore({ dir, settings, source, now = () => Date.now() }) {
   const store = new Store(dir, { timezone: settings.timezone, now })
   const cloud = new Cloud({ url: settings.supabaseUrl, key: settings.supabaseAnonKey })
   const live = () => cloud.enabled
-  const lastSync = { at: null, error: null }
+  const lastSync = { at: null, error: null, nextRetryAt: null }
+  const net = { failures: 0, nextTry: 0 }
+  const backoffMs = () => Math.min(settings.syncMaxBackoffSeconds * 1000, settings.syncIntervalSeconds * 1000 * 2 ** Math.min(net.failures, 8))
+
+  const policyVersion = () => (live() ? String(store.session?.config?.monitoring_policy_version || store.session?.consent?.version || '1') : settings.policyVersion)
+  const consentOk = () => {
+    if (!store.employee) return false
+    if (live()) return !!store.session?.consent?.accepted && String(store.session.consent.version) === policyVersion()
+    return (store.data.demoConsents?.[store.employee.id] || []).includes(policyVersion())
+  }
+  store.consentOk = consentOk
 
   const monitor = new ActivityMonitor({
     store, source, now,
@@ -24,6 +35,7 @@ function createCore({ dir, settings, source, now = () => Date.now() }) {
     getEmployee: () => store.employee,
     getServerConfig: () => (live() ? store.session?.config ?? null : null),
     isTracking: () => store.isTracking(),
+    hasConsent: consentOk,
   })
 
   const pendingTotal = () => store.pendingCount() + (settings.portalUrl && live() ? screenshots.uploadStatus().waiting : 0)
@@ -43,11 +55,12 @@ function createCore({ dir, settings, source, now = () => Date.now() }) {
     syncing = (async () => {
       try {
         const p = store.pending()
-        const batch = { ...p, sessions: p.sessions.slice(0, 500), screenshots: p.screenshots.slice(0, 100) }
+        // Batches stay under the server caps (agent_sync accepts 1000 sessions / 200 of everything else per call).
+        const batch = { punches: p.punches.slice(0, 200), breaks: p.breaks.slice(0, 200), timesheet: p.timesheet.slice(0, 200), sessions: p.sessions.slice(0, 500), screenshots: p.screenshots.slice(0, 100) }
         const payload = {
           status: statusOverride || statusNow(),
           machine: settings.machine,
-        version: require('../package.json').version,
+          version: require('../package.json').version,
           punches: batch.punches.map((x) => ({ id: x.id, type: x.type, time: iso(x.time) })),
           breaks: batch.breaks.map((x) => ({ id: x.id, start: iso(x.start), end: iso(x.end), minutes: x.minutes, type: x.type })),
           timesheet: batch.timesheet.map((x) => ({ id: x.id, date: x.date, start: x.start, end: x.end, hours: x.hours, description: x.description })),
@@ -55,12 +68,17 @@ function createCore({ dir, settings, source, now = () => Date.now() }) {
             id: x.id, start: iso(x.startTime), end: iso(x.endTime), app: x.app, url: x.url,
             category: x.category, active: x.isActive, duration_ms: Math.round(x.durationMs),
           })),
-          screenshots: batch.screenshots.map((x) => ({ id: x.id, time: iso(x.time), app: x.app, file: x.file })),
+          screenshots: batch.screenshots.map((x) => ({ id: x.id, time: iso(x.time), app: x.app, file: x.file, blurred: !!x.blurred, size: x.size ?? null })),
           stats: store.employee ? monitor.getStats() : undefined,
         }
         const { error } = await cloud.sync(store.session.token, payload)
         if (error) {
-          lastSync.error = error.code === 'network' ? 'Offline: will retry' : `Sync failed: ${error.message}`
+          if (error.code === 'network') {
+            net.failures++
+            net.nextTry = now() + backoffMs()
+            lastSync.nextRetryAt = net.nextTry
+          }
+          lastSync.error = error.code === 'network' ? 'Offline: your work is saved on this PC and will sync when you are back online' : `Sync failed: ${error.message}`
           if (error.code === 'unauthorized') { store.session.expired = true; store.save(); lastSync.error = 'Session expired: please log in again' }
           return { error }
         }
@@ -69,6 +87,10 @@ function createCore({ dir, settings, source, now = () => Date.now() }) {
         currentStatus = payload.status
         lastSync.at = now()
         lastSync.error = null
+        lastSync.nextRetryAt = null
+        net.failures = 0
+        net.nextTry = 0
+        if (store.pendingCount() > 0) setTimeout(() => syncNow().catch(() => {}), 500).unref?.()
         return { ok: true }
       } finally {
         syncing = null
@@ -78,6 +100,7 @@ function createCore({ dir, settings, source, now = () => Date.now() }) {
   }
 
   const syncSoon = () => {
+    if (net.failures > 0 && now() < net.nextTry) return // offline: stay queued until the next backoff retry
     clearTimeout(syncSoonTimer)
     syncSoonTimer = setTimeout(() => syncNow().catch(() => {}), 400)
   }
@@ -86,6 +109,20 @@ function createCore({ dir, settings, source, now = () => Date.now() }) {
     if (!store.isTracking()) monitor.closeCurrent()
     if (store.employee) syncSoon()
   })
+
+  async function refreshConfig() {
+    if (!live() || !store.session?.token || store.session.expired) return { skipped: true }
+    const { data, error } = await cloud.config(store.session.token)
+    if (error) {
+      if (error.code === 'unauthorized') { store.session.expired = true; store.save() }
+      return { error }
+    }
+    store.session.rules = data.rules ?? store.session.rules
+    store.session.config = data.config ?? store.session.config
+    if (data.consent) store.session.consent = data.consent
+    store.save()
+    return { ok: true }
+  }
 
   const publicEmployee = () => store.employee
 
@@ -103,7 +140,7 @@ function createCore({ dir, settings, source, now = () => Date.now() }) {
           if (error.code === 'invalid_credentials') throw new RuleError('Invalid email or password.', 401)
           throw new RuleError(`Login failed: ${error.message}`, 502)
         }
-        store.login({ token: data.token, employee: data.employee, rules: data.rules, config: data.config, expired: false })
+        store.login({ token: data.token, employee: data.employee, rules: data.rules, config: data.config, consent: data.consent || { version: '1', accepted: false }, expired: false })
         const h = await cloud.history(data.token, 30)
         if (!h.error) store.mergeRemote(h.data)
         syncSoon()
@@ -130,6 +167,36 @@ function createCore({ dir, settings, source, now = () => Date.now() }) {
       store.logout()
     },
 
+    async acceptConsent() {
+      if (!store.employee) throw new RuleError('Please log in first.', 401)
+      const version = policyVersion()
+      if (live()) {
+        const { error } = await cloud.acceptConsent(store.session.token, version, settings.machine)
+        if (error) {
+          if (error.code === 'network') throw new RuleError('Cannot reach Supabase to record your consent. Check your connection.', 503)
+          if (error.code === 'policy_version_changed') { await refreshConfig(); throw new RuleError('The monitoring policy was just updated. Please read it again.', 409) }
+          if (error.code === 'unauthorized') { store.session.expired = true; store.save(); throw new RuleError('Session expired: please log in again.', 401) }
+          throw new RuleError(`Could not record consent: ${error.message}`, 502)
+        }
+        store.session.consent = { version, accepted: true }
+      } else {
+        const m = (store.data.demoConsents ||= {})
+        m[store.employee.id] = [...new Set([...(m[store.employee.id] || []), version])]
+      }
+      store.save()
+      store.emit('change')
+      return api.state()
+    },
+
+    // Pulls rules, org settings and the policy version again, so manager changes reach running agents without a re-login.
+    refreshConfig,
+
+    ackIdle() { monitor.ackIdle() },
+    onIdlePrompt: (fn) => monitor.onIdlePrompt(fn),
+
+    // Electron main wires these; they stay unsupported (null) when running headless.
+    autoStart: { get: null, set: null },
+
     punch: (type) => store.punch(type),
     startBreak: () => store.startBreak(),
     endBreak: () => store.endBreak(),
@@ -152,7 +219,10 @@ function createCore({ dir, settings, source, now = () => Date.now() }) {
         logCount: store.employee ? monitor.getLogs().count : 0,
         current: store.isTracking() ? monitor.currentActivity() : null,
         pending: pendingTotal(),
-        sync: { ...lastSync, expired: !!store.session?.expired },
+        sync: { ...lastSync, expired: !!store.session?.expired, offline: net.failures > 0 },
+        consent: store.employee ? { required: !consentOk(), version: policyVersion(), ...CONSENT_TEXT } : null,
+        idle: monitor.idle ? { since: monitor.idle.since, prompt: !monitor.idle.acked } : null,
+        autoStart: api.autoStart.get ? { supported: true, enabled: api.autoStart.get() } : { supported: false, enabled: false },
         screenshots: screenshots.summary(),
         serverTime: now(),
       }
@@ -161,14 +231,29 @@ function createCore({ dir, settings, source, now = () => Date.now() }) {
     start() {
       monitor.start(settings.checkIntervalSeconds * 1000)
       screenshots.start()
-      api._syncTimer = setInterval(() => syncNow().catch(() => {}), settings.syncIntervalSeconds * 1000)
+      // Self-scheduling loop: normal cadence while online, exponential backoff (up to SYNC_MAX_BACKOFF_SECONDS) while offline.
+      const loop = () => {
+        api._syncTimer = setTimeout(async () => {
+          await syncNow().catch(() => {})
+          if (!api._stopped) loop()
+        }, net.failures > 0 ? backoffMs() : settings.syncIntervalSeconds * 1000)
+        api._syncTimer.unref?.()
+      }
+      api._stopped = false
+      loop()
+      clearInterval(api._configTimer)
+      api._configTimer = setInterval(() => refreshConfig().catch(() => {}), settings.configRefreshSeconds * 1000)
+      api._configTimer.unref?.()
+      refreshConfig().catch(() => {})
       if (live() && store.session?.token) {
         cloud.history(store.session.token, 30).then((h) => { if (!h.error) store.mergeRemote(h.data) }).catch(() => {})
       }
     },
 
     async stop() {
-      clearInterval(api._syncTimer)
+      api._stopped = true
+      clearTimeout(api._syncTimer)
+      clearInterval(api._configTimer)
       screenshots.stop()
       monitor.stop()
       await Promise.race([syncNow('offline'), new Promise((r) => setTimeout(r, 4000))])

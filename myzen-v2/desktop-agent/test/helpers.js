@@ -27,6 +27,11 @@ function makeCore(overrides = {}) {
     screenshots: { enabled: false, teams: [], intervalMinutes: 10 }, ...overrides.settings,
   }
   const core = createCore({ dir, settings, source, now })
+  if (overrides.consent !== false) {
+    // Most tests are not about consent: accept the monitoring policy right after login, like an employee would.
+    const login = core.login.bind(core)
+    core.login = async (...a) => { const r = await login(...a); await core.acceptConsent(); return r }
+  }
   return { core, source, now, dir }
 }
 

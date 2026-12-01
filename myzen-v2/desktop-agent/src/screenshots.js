@@ -1,26 +1,28 @@
 const fs = require('fs')
 const path = require('path')
 const { randomUUID } = require('crypto')
+const { processScreenshot } = require('./image')
 
-// Screenshots are OFF by default and gated three independent ways. ALL must pass before anything is captured:
+// Screenshots are OFF by default and gated four independent ways. ALL must pass before anything is captured:
 //   1. This PC's env:      ENABLE_SCREENSHOTS=true
 //   2. The org's switch:   system_config.screenshots_enabled = 'true' (Supabase mode only)
 //   3. The team allowlist: employee's department is in SCREENSHOT_TEAMS (env) or system_config.screenshot_teams
-// When enabled: one capture per interval while punched in and NOT on break. The image stays on this PC;
-// only metadata (time, foreground app, file name) is queued for Supabase `screenshots`.
-// Not implemented yet (do before enabling for real): blur/redaction, upload to a private Storage bucket,
-// employee-visible notice and consent record.
+//   4. Consent: the employee accepted the current monitoring policy (monitoring_consents; demo mode stores it locally)
+// When enabled: one capture per interval while punched in and NOT on break. Each capture is downscaled, optionally
+// blurred and JPEG-compressed (src/image.js) BEFORE it is written to disk, so no full-size/unblurred copy exists.
+// The image is uploaded to the portal's private-bucket API; metadata is queued for Supabase `screenshots`.
 const CHECK_MS = 30000
 const KEEP_DAYS = 7
 
 class ScreenshotManager {
-  constructor({ dir, settings, store, getEmployee, getServerConfig, isTracking, getApp, capturer, now = () => Date.now() }) {
+  constructor({ dir, settings, store, getEmployee, getServerConfig, isTracking, hasConsent, getApp, capturer, now = () => Date.now() }) {
     this.dir = path.join(dir, 'screenshots')
     this.settings = settings
     this.store = store
     this.getEmployee = getEmployee
     this.getServerConfig = getServerConfig
     this.isTracking = isTracking
+    this.hasConsent = hasConsent || (() => true)
     this.getApp = getApp || (() => null)
     this.capturer = capturer
     this.now = now
@@ -33,6 +35,21 @@ class ScreenshotManager {
     const own = this.settings.screenshots.intervalMinutes
     const server = Number(this.getServerConfig()?.screenshot_interval_minutes)
     return Math.max(1, own || server || 10)
+  }
+
+  imageOptions() {
+    const s = this.settings.screenshots
+    const server = this.getServerConfig() || {}
+    const emp = this.getEmployee()
+    let blurTeams = []
+    try { blurTeams = JSON.parse(server.screenshot_blur_teams || '[]') } catch {}
+    const blur = s.blur ?? (server.screenshot_blur === 'on' || blurTeams.includes('*') || (!!emp && blurTeams.includes(emp.department)))
+    return {
+      quality: s.quality || Number(server.screenshot_quality) || 60,
+      maxWidth: s.maxWidth || Number(server.screenshot_max_width) || 1280,
+      maxKb: s.maxKb || 80,
+      blur,
+    }
   }
 
   // In Supabase mode the org's settings are authoritative (a PC's env can only narrow them); in demo mode
@@ -53,6 +70,7 @@ class ScreenshotManager {
     if (s.teams.length || !server) {
       if (!allows(s.teams)) return { enabled: false, reason: s.teams.length ? `team "${emp.department}" is not on this PC's SCREENSHOT_TEAMS list` : 'no team allowlist (set SCREENSHOT_TEAMS)' }
     }
+    if (!this.hasConsent()) return { enabled: false, reason: 'monitoring consent not accepted yet' }
     return { enabled: true, reason: 'enabled for this team' }
   }
 
@@ -98,6 +116,7 @@ class ScreenshotManager {
             'X-Shot-Id': r.id,
             'X-Captured-At': new Date(r.time).toISOString(),
             'X-App': encodeURIComponent(r.app || ''),
+            'X-Blurred': r.blurred ? '1' : '0',
           },
           body: fs.readFileSync(file),
           signal: ctrl.signal,
@@ -141,14 +160,16 @@ class ScreenshotManager {
   }
 
   async capture() {
-    const png = this.capturer ? await this.capturer() : await require('screenshot-desktop')({ format: 'png' }) // optional dependency, loaded only once policy allows
+    const raw = this.capturer ? await this.capturer() : await require('screenshot-desktop')({ format: 'png' }) // optional dependency, loaded only once policy allows
+    // Fail closed: if processing (compression or the required blur) throws, nothing is written or uploaded.
+    const img = processScreenshot(raw, this.imageOptions())
     fs.mkdirSync(this.dir, { recursive: true })
     const id = randomUUID()
     const time = this.now()
-    const file = `${time}_${id.slice(0, 8)}.png`
-    fs.writeFileSync(path.join(this.dir, file), png)
+    const file = `${time}_${id.slice(0, 8)}.jpg`
+    fs.writeFileSync(path.join(this.dir, file), img.buffer)
     this.lastError = null
-    this.store.addScreenshot({ id, time, file, app: this.getApp() })
+    this.store.addScreenshot({ id, time, file, app: this.getApp(), blurred: img.blurred, size: img.buffer.length })
     this.store.emit('change')
     this.prune()
     return file

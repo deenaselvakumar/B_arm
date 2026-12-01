@@ -47,6 +47,12 @@ class Cloud {
   history(token, days = 30) {
     return this._rpc('agent_history', { p_token: token, p_days: days })
   }
+  config(token) {
+    return this._rpc('agent_config', { p_token: token })
+  }
+  acceptConsent(token, version, device) {
+    return this._rpc('agent_accept_consent', { p_token: token, p_version: String(version), p_device: device })
+  }
   logout(token) {
     return this._rpc('agent_logout', { p_token: token })
   }

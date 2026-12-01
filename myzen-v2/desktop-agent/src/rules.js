@@ -4,6 +4,13 @@ const DEFAULT_RULES = [
   ['app', 'Visual Studio Code', 'productive'], ['app', 'IntelliJ', 'productive'], ['app', 'PyCharm', 'productive'],
   ['app', 'Terminal', 'productive'], ['app', 'Postman', 'productive'], ['app', 'Figma', 'productive'],
   ['app', 'Jupyter', 'productive'], ['app', 'Excel', 'productive'],
+  // AI tools count as productive by default (same list as migration 002).
+  ['app', 'ChatGPT', 'productive'], ['app', 'Claude', 'productive'], ['app', 'Cursor', 'productive'], ['app', 'Copilot', 'productive'],
+  ['app', 'Gemini', 'productive'], ['app', 'Perplexity', 'productive'], ['app', 'Windsurf', 'productive'],
+  ['domain', 'chatgpt.com', 'productive'], ['domain', 'chat.openai.com', 'productive'], ['domain', 'openai.com', 'productive'],
+  ['domain', 'claude.ai', 'productive'], ['domain', 'anthropic.com', 'productive'], ['domain', 'gemini.google.com', 'productive'],
+  ['domain', 'perplexity.ai', 'productive'], ['domain', 'copilot.microsoft.com', 'productive'], ['domain', 'huggingface.co', 'productive'],
+  ['domain', 'kaggle.com', 'productive'],
   ['app', 'Slack', 'neutral'], ['app', 'Teams', 'neutral'], ['app', 'Zoom', 'neutral'], ['app', 'Outlook', 'neutral'],
   ['domain', 'github.com', 'productive'], ['domain', 'gitlab.com', 'productive'], ['domain', 'stackoverflow.com', 'productive'],
   ['domain', 'developer.mozilla.org', 'productive'], ['domain', 'supabase.com', 'productive'], ['domain', 'arxiv.org', 'productive'],

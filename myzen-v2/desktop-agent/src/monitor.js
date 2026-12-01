@@ -16,15 +16,26 @@ class ActivityMonitor {
     this.current = null
     this.timer = null
     this.busy = false
+    this.idle = null // { since, acked } while the employee has been idle past the threshold
+    this.idleListeners = []
   }
+
+  onIdlePrompt(fn) { this.idleListeners.push(fn) }
+
+  // Called when the employee says "Yes, I'm still working" (dismisses the prompt; the idle time stays recorded).
+  ackIdle() { if (this.idle) this.idle.acked = true }
 
   async tick() {
     if (this.busy) return
     this.busy = true
     try {
-      if (!this.store.isTracking()) return this.closeCurrent()
+      if (!this.store.isTracking()) { this.idle = null; return this.closeCurrent() }
       const idleFor = this.source.getIdleSeconds()
       const active = idleFor < this.getIdleThreshold()
+      if (!active && !this.idle) {
+        this.idle = { since: this.now() - idleFor * 1000, acked: false }
+        for (const fn of this.idleListeners) { try { fn(this.idle) } catch {} }
+      } else if (active) this.idle = null
       let app = 'Idle', host = null
       if (active) {
         const w = await this.source.getActiveWindow()
@@ -34,9 +45,13 @@ class ActivityMonitor {
       const key = `${active}|${app}|${host ?? ''}`
       const t = this.now()
       if (this.current && this.current.key === key && t - this.current.startTime < ROTATE_MS) return
-      this.closeCurrent(t)
+      // The idle clock started `idleFor` seconds ago, so the switch to idle is back-dated to that moment
+      // (never before the previous session began): the quiet minutes are not credited to the last app.
+      const prev = this.current
+      const at = !active && prev?.isActive ? Math.max(prev.startTime, t - idleFor * 1000) : t
+      this.closeCurrent(at)
       this.current = {
-        key, id: randomUUID(), startTime: t, app, url: host, isActive: active,
+        key, id: randomUUID(), startTime: at, app, url: host, isActive: active,
         category: active ? categorize(this.getRules(), app, host) : 'neutral',
       }
     } finally {

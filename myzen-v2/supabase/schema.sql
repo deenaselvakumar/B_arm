@@ -653,9 +653,9 @@ begin
   -- accepted the current monitoring policy. (Images themselves go through the portal upload API.)
   if coalesce((select config_value from system_config where config_key = 'screenshots_enabled'), 'false') = 'true'
      and screenshots_allowed(emp) and has_current_consent(emp) then
-    insert into screenshots (id, employee_id, captured_at, app_name, local_file, storage_path, uploaded, blurred)
+    insert into screenshots (id, employee_id, captured_at, app_name, local_file, storage_path, uploaded, blurred, size_bytes)
       select (x->>'id')::uuid, emp, (x->>'time')::timestamptz, left(x->>'app', 200), left(x->>'file', 200), null, false,
-             coalesce((x->>'blurred')::boolean, false)
+             coalesce((x->>'blurred')::boolean, false), nullif(x->>'size', '')::int
       from jsonb_array_elements(coalesce(p_payload->'screenshots', '[]')) x
     on conflict (id) do nothing;
   end if;

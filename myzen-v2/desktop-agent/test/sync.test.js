@@ -12,6 +12,8 @@ const SIGS = {
   agent_sync: [['p_token', 'text'], ['p_payload', 'jsonb']],
   agent_history: [['p_token', 'text'], ['p_days', 'int']],
   agent_logout: [['p_token', 'text']],
+  agent_config: [['p_token', 'text']],
+  agent_accept_consent: [['p_token', 'text'], ['p_version', 'text'], ['p_device', 'text']],
 }
 
 let db, server, url, offline = false
@@ -109,6 +111,10 @@ test('offline: data queues locally and flushes when the network returns; logout 
 
 test('a second PC gets today\'s history from Supabase at login', async () => {
   const { core } = live()
+  // Rows were written with the fake 2026-10-29 clock; agent_history uses the real now(), so move them into its window.
+  await db.exec(`update attendance_punches set punch_time = punch_time + (now() - '2026-10-29T12:00:00Z'::timestamptz);
+                 update breaks set break_start = break_start + (now() - '2026-10-29T12:00:00Z'::timestamptz), break_end = break_end + (now() - '2026-10-29T12:00:00Z'::timestamptz);
+                 update timesheet_entries set entry_date = current_date`)
   await core.login('deena.s@barm.in', 'secret-pw')
   assert.ok(core.history(30).some((d) => d.manual.length > 0), 'manual entries restored from the server')
   assert.ok(core.store.data.punches.length >= 2)

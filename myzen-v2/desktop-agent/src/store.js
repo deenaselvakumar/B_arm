@@ -10,7 +10,7 @@ class RuleError extends Error {
   }
 }
 
-const EMPTY = () => ({ session: null, punches: [], breaks: [], timesheet: [], sessions: [], screenshots: [] })
+const EMPTY = () => ({ session: null, punches: [], breaks: [], timesheet: [], sessions: [], screenshots: [], demoConsents: {} })
 const RETAIN_MS = 14 * 86400000
 
 // Local source of truth for attendance + activity. Every row carries `synced`; the cloud loop pushes the
@@ -21,6 +21,7 @@ class Store extends EventEmitter {
     this.file = path.join(dir, 'state.json')
     this.tz = timezone
     this.now = now
+    this.consentOk = () => true // replaced by core: false while the employee still has to accept the monitoring policy
     this.data = EMPTY()
     try {
       this.data = { ...EMPTY(), ...JSON.parse(fs.readFileSync(this.file, 'utf8')) }
@@ -55,7 +56,9 @@ class Store extends EventEmitter {
   }
 
   logout() {
+    const demoConsents = this.data.demoConsents || {}
     this.data = EMPTY()
+    this.data.demoConsents = demoConsents
     this.save()
     this.emit('change')
   }
@@ -76,7 +79,7 @@ class Store extends EventEmitter {
 
   isTracking() {
     const s = this.state()
-    return !!this.employee && s.punchedIn && !s.onBreak
+    return !!this.employee && s.punchedIn && !s.onBreak && this.consentOk()
   }
 
   _need() {
@@ -86,6 +89,7 @@ class Store extends EventEmitter {
 
   punch(type) {
     const s = this._need()
+    if (type === 'in' && !this.consentOk()) throw new RuleError('Accept the monitoring policy before you punch in.', 403)
     if (type === 'in' && s.punchedIn) throw new RuleError('You are already punched in.')
     if (type === 'out' && !s.punchedIn) throw new RuleError('You are not punched in.')
     if (type !== 'in' && type !== 'out') throw new RuleError('Invalid punch type.', 400)

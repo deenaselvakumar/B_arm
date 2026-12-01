@@ -1,4 +1,4 @@
-const { app, BrowserWindow, Tray, Menu, nativeImage, powerMonitor, shell } = require('electron')
+const { app, BrowserWindow, Tray, Menu, nativeImage, powerMonitor, shell, Notification } = require('electron')
 const { dataDir, loadEnv, settings } = require('./paths')
 const { createCore } = require('./core')
 const { listen } = require('./server')
@@ -6,6 +6,7 @@ const { RealSource, SimulatedSource } = require('./sources')
 
 process.on('unhandledRejection', (e) => console.error('[agent] unhandled rejection:', e))
 const simulate = process.argv.includes('--simulate')
+const startHidden = process.argv.includes('--hidden')
 let win = null
 let tray = null
 let core = null
@@ -26,6 +27,22 @@ function trayIcon() {
   return nativeImage.createFromBitmap(buf, { width: size, height: size })
 }
 
+// Starts the agent when the employee logs in to Windows/macOS (hidden, in the tray). Only for the installed build
+// unless AUTO_START=true; AUTO_START=false disables it. The employee can switch it off in the agent's Settings.
+function setupAutoStart(cfg) {
+  if (!['win32', 'darwin'].includes(process.platform)) return
+  const allowed = cfg.autoStart ?? app.isPackaged
+  const saved = (() => { try { return require('fs').readFileSync(require('path').join(dataDir(app), 'autostart'), 'utf8').trim() } catch { return null } })()
+  const apply = (enabled) => app.setLoginItemSettings({ openAtLogin: enabled, args: ['--hidden'] })
+  if (cfg.autoStart === false) apply(false)
+  else if (allowed && saved === null) apply(true)
+  core.autoStart.get = () => app.getLoginItemSettings({ args: ['--hidden'] }).openAtLogin
+  core.autoStart.set = (enabled) => {
+    apply(enabled)
+    require('fs').writeFileSync(require('path').join(dataDir(app), 'autostart'), enabled ? 'on' : 'off')
+  }
+}
+
 function showWindow() {
   if (!win) return
   win.show()
@@ -34,7 +51,7 @@ function showWindow() {
 
 function createWindow(port) {
   win = new BrowserWindow({
-    width: 400, height: 680, minWidth: 360, minHeight: 560, title: 'MyZenV2', autoHideMenuBar: true,
+    width: 400, height: 680, minWidth: 360, minHeight: 560, title: 'MyZenV2', autoHideMenuBar: true, show: !startHidden,
     webPreferences: { contextIsolation: true, nodeIntegration: false, sandbox: true },
   })
   win.loadURL(`http://127.0.0.1:${port}/ui`)
@@ -63,6 +80,15 @@ else {
     }
     core.start()
     createWindow(cfg.port)
+    setupAutoStart(cfg)
+    core.onIdlePrompt(() => {
+      // "Are you still working?" - a system notification (and the agent window shows a banner with a button).
+      if (Notification.isSupported()) {
+        const n = new Notification({ title: 'Are you still working?', body: 'No keyboard or mouse activity for a while. This time is counted as idle. Click to confirm you are here.' })
+        n.on('click', () => { core.ackIdle(); showWindow() })
+        n.show()
+      }
+    })
 
     tray = new Tray(trayIcon())
     tray.setToolTip('MyZen Agent')

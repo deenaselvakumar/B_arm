@@ -27,14 +27,24 @@ function settings() {
     portalUrl: (process.env.MYZEN_PORTAL_URL || '').replace(/\/+$/, ''),
     port: Number(process.env.AGENT_PORT || 3001),
     timezone: process.env.AGENT_TIMEZONE || 'Asia/Kolkata',
-    idleThresholdSeconds: Number(process.env.IDLE_THRESHOLD_SECONDS || 120),
+    idleThresholdSeconds: Number(process.env.IDLE_THRESHOLD_SECONDS || 300),
     checkIntervalSeconds: Number(process.env.CHECK_INTERVAL_SECONDS || 5),
     syncIntervalSeconds: Number(process.env.SYNC_INTERVAL_SECONDS || 30),
     screenshots: {
       enabled: process.env.ENABLE_SCREENSHOTS === 'true',
       teams: (process.env.SCREENSHOT_TEAMS || '').split(',').map((s) => s.trim()).filter(Boolean),
       intervalMinutes: Number(process.env.SCREENSHOT_INTERVAL_MINUTES) || null,
+      // Env values override the org settings (system_config.screenshot_quality / screenshot_max_width / screenshot_blur).
+      quality: Number(process.env.SCREENSHOT_QUALITY) || null,
+      maxWidth: Number(process.env.SCREENSHOT_MAX_WIDTH) || null,
+      maxKb: Number(process.env.SCREENSHOT_MAX_KB) || 80,
+      blur: process.env.SCREENSHOT_BLUR === 'true' ? true : process.env.SCREENSHOT_BLUR === 'false' ? false : null,
     },
+    // Registers the agent to start at Windows/macOS login. AUTO_START=false turns it off; packaged builds only unless AUTO_START=true.
+    autoStart: process.env.AUTO_START === 'false' ? false : process.env.AUTO_START === 'true' ? true : null,
+    policyVersion: process.env.MONITORING_POLICY_VERSION || '1', // demo mode only; Supabase mode uses system_config
+    configRefreshSeconds: Number(process.env.CONFIG_REFRESH_SECONDS || 600),
+    syncMaxBackoffSeconds: Number(process.env.SYNC_MAX_BACKOFF_SECONDS || 300),
     machine: os.hostname(),
   }
 }
