@@ -1,4 +1,5 @@
 import type { Category, EmployeeRow, Snapshot } from './types'
+import { dayFlags, shiftFor, type DayFlags, type Shift } from './shift'
 
 const IST = 'Asia/Kolkata'
 
@@ -96,12 +97,13 @@ export function buildTimesheet(s: Snapshot, empId: string): DayRow[] {
   return [...days.values()].sort((a, b) => b.date.localeCompare(a.date))
 }
 
-export function appUsage(s: Snapshot, empId: string | null, minDay?: string) {
+export function appUsage(s: Snapshot, empId: string | null, minDay?: string, maxDay?: string) {
   const map = new Map<string, { app: string; url: string | null; category: Category; minutes: number }>()
   for (const x of s.sessions) {
     if (!x.is_active || !x.app_name) continue
     if (empId && x.employee_id !== empId) continue
     if (minDay && istDay(x.start_time) < minDay) continue
+    if (maxDay && istDay(x.start_time) > maxDay) continue
     const key = `${x.app_name}|${x.url ?? ''}|${x.category}`
     const cur = map.get(key) ?? { app: x.app_name, url: x.url, category: x.category, minutes: 0 }
     cur.minutes += x.duration_ms / 60000
@@ -115,7 +117,7 @@ export function liveState(s: Snapshot, empId: string) {
   const punches = s.punches.filter((p) => p.employee_id === empId && istDay(p.punch_time) === today).sort((a, b) => a.punch_time.localeCompare(b.punch_time))
   const last = punches[punches.length - 1]
   const onBreak = s.breaks.some((b) => b.employee_id === empId && !b.break_end && istDay(b.break_start) === today)
-  const lastSession = s.sessions.filter((x) => x.employee_id === empId).sort((a, b) => b.start_time.localeCompare(a.start_time))[0]
+  const lastSession = s.latest.find((x) => x.employee_id === empId)
   return {
     punchedIn: last?.punch_type === 'in',
     punchedInToday: punches.length > 0,
@@ -139,4 +141,109 @@ export function productivityTrend(s: Snapshot, maxDays = 14) {
     .sort((a, b) => a[0].localeCompare(b[0]))
     .slice(-maxDays)
     .map(([date, v]) => ({ date, label: date.slice(8), productivity: +((v.p / v.o) * 100).toFixed(1) }))
+}
+
+
+// ---------------------------------------------------------------------------------------- shifts, leave, holidays
+export const shiftOf = (s: Snapshot, e: EmployeeRow): Shift => shiftFor(e, s.config)
+
+export function dayKind(s: Snapshot, empId: string, date: string): { kind: 'holiday' | 'leave' | 'weekoff' | 'working'; label: string } {
+  const h = s.holidays.find((x) => x.holiday_date === date)
+  if (h) return { kind: 'holiday', label: h.name }
+  const l = s.leaves.find((x) => x.employee_id === empId && x.leave_date === date)
+  if (l) return { kind: 'leave', label: l.leave_type }
+  if (isSunday(date)) return { kind: 'weekoff', label: 'Weekly off' }
+  return { kind: 'working', label: '' }
+}
+
+export interface AttendanceCell {
+  date: string
+  status: 'present' | 'holiday' | 'leave' | 'weekoff' | 'absent' | 'future'
+  label: string
+  row?: DayRow
+  flags?: DayFlags
+}
+
+// One employee's attendance for the given dates. Holidays, approved leave and Sundays are never counted as absent.
+export function attendanceCells(s: Snapshot, e: EmployeeRow, dates: string[]): AttendanceCell[] {
+  const byDate = new Map(buildTimesheet(s, e.id).map((d) => [d.date, d]))
+  const shift = shiftOf(s, e)
+  return dates.map((date) => {
+    const row = byDate.get(date)
+    if (row?.firstIn) return { date, status: 'present', label: row.missingOut ? 'No punch-out' : fmtHM(row.workedMin), row, flags: dayFlags(row, shift) }
+    if (date > s.today) return { date, status: 'future', label: '' }
+    const k = dayKind(s, e.id, date)
+    if (k.kind === 'holiday') return { date, status: 'holiday', label: `Holiday: ${k.label}` }
+    if (k.kind === 'leave') return { date, status: 'leave', label: `Leave (${k.label})` }
+    if (k.kind === 'weekoff') return { date, status: 'weekoff', label: 'Weekly off' }
+    return { date, status: 'absent', label: 'A' }
+  })
+}
+
+export function attendanceTotals(cells: AttendanceCell[]) {
+  const t = { present: 0, absent: 0, holiday: 0, leave: 0, late: 0, early: 0, overtimeMin: 0 }
+  for (const c of cells) {
+    if (c.status === 'present') {
+      t.present++
+      if (c.flags?.late) t.late++
+      if (c.flags?.early) t.early++
+      t.overtimeMin += c.flags?.overtimeMin ?? 0
+    } else if (c.status === 'absent' || c.status === 'holiday' || c.status === 'leave') t[c.status]++
+  }
+  return t
+}
+
+export const dateRange = (from: string, to: string) => {
+  const out: string[] = []
+  for (let d = new Date(`${from}T00:00:00Z`); d <= new Date(`${to}T00:00:00Z`) && out.length < 93; d.setUTCDate(d.getUTCDate() + 1)) out.push(d.toISOString().slice(0, 10))
+  return out
+}
+export const addDays = (date: string, n: number) => {
+  const d = new Date(`${date}T00:00:00Z`)
+  d.setUTCDate(d.getUTCDate() + n)
+  return d.toISOString().slice(0, 10)
+}
+export const fmtDur = (m: number) => (m > 0 ? fmtMin(m) : '-')
+
+// ---------------------------------------------------------------------------------------- today card + weekly trend
+export function todayCard(s: Snapshot) {
+  const people = staff(s)
+  const by = (p: 'online' | 'away' | 'offline') => people.filter((e) => s.presence[e.id] === p)
+  const ids = new Set(people.map((e) => e.id))
+  const stats = s.dailyStats.filter((r) => r.stat_date === s.today && ids.has(r.employee_id) && r.online_minutes > 0)
+  const online = stats.reduce((a, r) => a + r.online_minutes, 0)
+  const productive = stats.reduce((a, r) => a + r.productive_minutes, 0)
+  const idle = stats.reduce((a, r) => a + r.idle_minutes, 0)
+  const apps = new Map<string, number>()
+  for (const a of appUsage(s, null, s.today)) apps.set(a.app, (apps.get(a.app) ?? 0) + a.minutes)
+  return {
+    online: by('online'), onBreak: by('away'), offline: by('offline'),
+    productivity: online ? (productive / online) * 100 : 0,
+    idleMin: idle,
+    topApps: [...apps.entries()].sort((a, b) => b[1] - a[1]).slice(0, 5).map(([app, minutes]) => ({ app, minutes })),
+  }
+}
+
+const weekStart = (date: string) => {
+  const d = new Date(`${date}T00:00:00Z`)
+  d.setUTCDate(d.getUTCDate() - ((d.getUTCDay() + 6) % 7)) // Monday
+  return d.toISOString().slice(0, 10)
+}
+
+export function weeklyTrend(s: Snapshot, empId: string) {
+  const weeks = new Map<string, { p: number; o: number; days: number }>()
+  for (const r of s.dailyStats) {
+    if (r.employee_id !== empId || !r.present || r.online_minutes <= 0) continue
+    const k = weekStart(r.stat_date)
+    const cur = weeks.get(k) ?? { p: 0, o: 0, days: 0 }
+    cur.p += r.productive_minutes; cur.o += r.online_minutes; cur.days++
+    weeks.set(k, cur)
+  }
+  return [...weeks.entries()].sort((a, b) => a[0].localeCompare(b[0])).map(([start, v]) => ({
+    start,
+    label: new Date(`${start}T00:00:00Z`).toLocaleDateString('en-GB', { day: '2-digit', month: 'short', timeZone: 'UTC' }),
+    productivity: +((v.p / v.o) * 100).toFixed(1),
+    onlineHours: +(v.o / 60).toFixed(1),
+    days: v.days,
+  }))
 }

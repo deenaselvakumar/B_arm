@@ -11,6 +11,8 @@ export interface EmployeeRow {
   manager_id: string | null
   status: Presence
   last_seen: string | null
+  shift_start?: string | null
+  shift_end?: string | null
 }
 
 export interface DailyStatRow {
@@ -66,6 +68,20 @@ export interface SessionRow {
   duration_ms: number
 }
 
+export interface ConsentRow { employee_id: string; policy_version: string; accepted_at: string; device: string | null }
+export interface HolidayRow { id: string; holiday_date: string; name: string }
+export type LeaveType = 'leave' | 'sick' | 'casual' | 'other'
+export interface LeaveRow { id: string; employee_id: string; leave_date: string; leave_type: LeaveType; note: string | null }
+
+export interface SnapshotConfig {
+  screenshotsEnabled: boolean
+  idleThresholdSeconds: number
+  shiftStart: string // HH:MM IST
+  shiftEnd: string
+  graceMinutes: number
+  policyVersion: string
+}
+
 export interface Snapshot {
   mode: 'demo' | 'supabase'
   warning?: string
@@ -73,12 +89,18 @@ export interface Snapshot {
   now: string
   today: string
   presence: Record<string, Presence>
-  config: { screenshotsEnabled: boolean; idleThresholdSeconds: number }
-  manager: { id: string; name: string; email: string }
+  config: SnapshotConfig
+  manager: { id: string; name: string; email: string; isAdmin: boolean }
   employees: EmployeeRow[]
   dailyStats: DailyStatRow[]
   punches: PunchRow[]
   breaks: BreakRow[]
   timesheet: TimesheetEntryRow[]
+  /** Raw sessions (demo) or per employee/day/app rollups (Supabase): enough for app usage, never for per-session UI. */
   sessions: SessionRow[]
+  /** Each employee's most recent session, for "what are they doing now". */
+  latest: SessionRow[]
+  consents: ConsentRow[]
+  holidays: HolidayRow[]
+  leaves: LeaveRow[]
 }

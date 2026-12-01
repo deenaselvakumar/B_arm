@@ -10,11 +10,13 @@
     "seed": "node scripts/generate-seed.mjs",
     "e2e": "node --test tests/e2e.test.mjs",
     "build:schema": "node scripts/build-schema.mjs",
-    "check:schema": "node scripts/build-schema.mjs --check"
+    "check:schema": "node scripts/build-schema.mjs --check",
+    "purge:retention": "node scripts/purge-retention.mjs"
   },
   "dependencies": {
     "@supabase/supabase-js": "^2.118.0",
     "date-fns": "^3.6.0",
+    "fflate": "^0.8.3",
     "lucide-react": "^0.400.0",
     "next": "14.2.5",
     "react": "^18.3.1",
