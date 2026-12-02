@@ -56,10 +56,10 @@ Sample data: Chandru P and Deena Selvakumar for Oct 2026 are seeded from the two
 ## Tests
 
 ```bash
-cd desktop-agent && npm test       # 55 agent tests (56 with PWSH=/path/to/pwsh, which also compiles fg.ps1): sync, consent, compression/blur, idle, offline backoff, 5-minute buckets, Windows detection chain
-cd .. && npm test                  # 16 tests: shift rules, XLSX writer, scoring vectors, demo buckets, migrations 002 + 003 (Node 22+ for the .ts imports)
-npm run check:schema               # schema.sql must equal migrations 001 + 002 + 003
-npm run build && npm run e2e       # 18 end-to-end tests: built portal + real agent core + the real SQL in PGlite
+cd desktop-agent && npm test       # 56 agent tests (57 with PWSH=/path/to/pwsh, which also compiles fg.ps1): sync, consent, compression/blur, idle, offline backoff, 5-minute buckets, device registration, Windows detection chain
+cd .. && npm test                  # 28 tests: shift rules, XLSX writer, scoring vectors, demo buckets, User Detail calculations (scores, wellness, timeline, highlights), settings validation, migrations 002 + 003 + 004 (Node 22+ for the .ts imports)
+npm run check:schema               # schema.sql must equal migrations 001 to 004
+npm run build && npm run e2e       # 19 end-to-end tests: built portal + real agent core + the real SQL in PGlite
 ```
 
 The e2e suite covers manager login and mapping, onboarding, agent login/punch/break/sync, screenshots with consent, blur, audit logging, settings (admin-only), rules, calendar/leave, and the retention route. PGlite is an in-process Postgres behind a small PostgREST/Storage test double; it is **not** a real Supabase project (see *Known limitations*).
@@ -162,7 +162,7 @@ day %    = sum(score x tracked) / sum(tracked)  time-weighted over online time
 
 If a PC cannot count input (no hooks) the idle timer decides "no input" and activity is 1. `FULL_EVENTS_PER_MIN = 15` is a constant in `desktop-agent/src/buckets.js` and `lib/scoring.ts`; `tests/score-vectors.json` runs against both implementations. Buckets live in `activity_buckets` (unique per employee and `bucket_start`), are sent through the extended `agent_sync` RPC with the anon key only, and `daily_stats` (`score_minutes`, `bucket_minutes`, `keystrokes`, `mouse_events`, `productivity_percentage`) is recomputed server-side from them per IST day. Days recorded before buckets existed keep productive / online. Buckets are deleted with raw activity after `activity_retention_days`.
 
-**Portal.** Dashboard, Real Time and Reports use the bucket score; User Detail > Productivity has a day picker, a 5-minute timeline coloured by score (grey = idle, red < 40, amber 40-69, green 70+), keystrokes/mouse per bucket, top apps and a CSV/Excel export of the day; the Summary and Productivity reports and their exports gained Keystrokes and Mouse events columns and a formula footnote. `/api/buckets?employee=&from=&to=` is manager-scoped (403 for employees mapped to someone else, at most 14 days). Demo mode has bucket data for the last three demo days (29 Oct 2026 and the two before); older demo days keep their CSV-derived percentages.
+**Portal.** Dashboard, Real Time and Reports use the bucket score; User Detail > Productivity has a day picker, a 5-minute timeline coloured by score (grey = idle, red < 40, amber 40-69, green 70+), keystrokes/mouse per bucket, top apps and a CSV/Excel export of the day; the Summary and Productivity reports and their exports gained Keystrokes and Mouse events columns and a formula footnote. `/api/buckets?employee=&from=&to=` is manager-scoped (403 for employees mapped to someone else, at most 14 days). Demo mode has bucket data for the last 14 demo days (16 to 29 Oct 2026, derived from the demo sessions); older demo days keep their CSV-derived percentages.
 
 ### Applying migration 003 to an existing project
 
@@ -171,6 +171,33 @@ If a PC cannot count input (no hooks) the idle timer decides "no input" and acti
 3. Rebuild and redistribute the **agent**. Agents that are already running keep working with the old build, but their productivity stays "Unknown" until updated. New rules reach running agents within 10 minutes (`CONFIG_REFRESH_SECONDS`) or at next login.
 4. On a Windows PC: `cd desktop-agent && npm install && npm run diagnose` should print `Chosen method : powershell`. If PowerShell is locked down (Constrained Language Mode, AppLocker) it reports why and falls back to `active-win`.
 5. Optionally re-run `seed.sql` on a demo project to get the demo buckets (`on conflict do nothing`; existing `daily_stats` rows are not overwritten, so use a fresh database for the demo numbers).
+
+## User Detail page (migration 004)
+
+`/user-detail` is modelled on We360's user-detail page (purple/indigo theme, dark mode supported). It is manager-only: a manager sees the employees mapped to them (`employees.manager_id`); an **administrator** (`employees.is_admin`) may additionally read the extras API for, write notes about, and edit settings of any employee. The snapshot (and so the employee switcher) stays limited to mapped employees.
+
+**Header.** Back, avatar, name with an employee switcher, email, team, three scores each with an (i) tooltip showing the formula and the live numbers, a wellness badge with its rule, and a Last Active card (green/grey dot, "X minutes ago", IST timestamp). Colours: green >= 75, amber 50-75, red < 50.
+
+| Score | Formula (this month) |
+| --- | --- |
+| Productivity % | productive time / online time x 100, online = productive + neutral + unproductive + idle. The 5-minute bucket score average is shown as a secondary line (the dashboard and reports keep using the bucket score). |
+| Attendance % | days present / working days x 100. Working days exclude week-offs (org `weekoff_days`, Sunday by default, or the employee's own `week_offs`, e.g. Saturday), holidays and, while `leave_excluded_from_attendance` is true, approved leave. Today counts only once the employee has punched in. |
+| Capacity | min(100, online hours / expected hours x 100); expected = completed working days (before today) x shift hours (9 h by default, `saturday_shift_hours` = 7 on Saturdays). |
+| Performance | (Capacity + Productivity) / 2. The Performance Summary tab shows the same number. |
+| Wellness | Last 14 days. OVERWORKED: average online time > `wellness_overwork_pct` (110) % of shift, or >= `wellness_overtime_days` (3) days with more than `wellness_overtime_hours` (2) h overtime, or no breaks on any day. BURNOUT RISK: overworked in both of the last two weeks, or >= `wellness_weekend_days` (3) week-off/holiday days worked. UNDERUTILIZED: < `wellness_under_pct` (60) %. Otherwise HEALTHY (NO DATA with fewer than 3 days). All thresholds are admin settings under Settings > Working days / Wellness. |
+
+**Tabs.** Overview (performance trend with present/previous week, goal and team-average lines, pin, refresh, CSV and PNG download; weekly timeline, 9am-8pm by default, one bar per 5-minute bucket coloured by activity level with punch-in/out markers and hatched break/offline and manual time; highlights; today's summary; productivity donut; apps and websites; alerts; notes and feedback), Attendance (month heatmap and daily log, export), Task Insights (manual timesheet entries by project), Productivity (daily bars, split, hourly heatmap, keystrokes and mouse counts per hour, top apps), Devices, Screenshots (existing manager-scoped gallery plus a time-of-day filter; blurred images are labelled; every image view is still logged to `screenshot_views`), Performance Summary (monthly table, month over month, team rank and percentile) and Settings. Field Monitoring is shown as "coming soon".
+
+**Extras.** Report CSV / Excel, PDF (the browser's print dialog with a print stylesheet), "Send summary email" (opens your mail client with a pre-filled message; the server sends nothing), notes/feedback and alerts (late today, idle for more than 30 minutes while punched in, low-productivity day, missing punch-out).
+
+### Applying migration 004 to an existing project
+
+1. Back up, then run [`supabase/migrations/004_user_detail.sql`](supabase/migrations/004_user_detail.sql) in the SQL editor (needs 001 to 003; idempotent). It adds `employees.week_offs`, `screenshots_enabled`, `screenshot_interval_minutes`, `productivity_target`, `timesheet_entries.project`, the working-day and wellness `system_config` keys (only if missing), the `devices` table, the `agent_register_device` RPC (anon + agent token, like the rest of the agent API), the `manager_notes` table with RLS, and re-defines `agent_config_payload` so per-employee screenshot overrides reach the agent. A fresh install gets all of this from `schema.sql`.
+2. `manager_notes` RLS (for any client that signs in with a Supabase JWT whose `sub` is the employee id): select/insert only for the employee's manager or an admin; delete only for the note's author or an admin; `anon` sees nothing. The portal itself reads and writes with the server-side service key and applies the same rule in code (`lib/userDetail.server.ts`), so the service-role key is still never sent to a browser or an employee PC.
+3. Redeploy the portal and rebuild the agent (device reporting). Older agents keep working; their device simply does not appear on the Devices tab.
+4. Optional: re-run `seed.sql` on a demo project for devices, notes, project names and 14 days of 5-minute buckets (it is `on conflict do nothing`).
+
+Limits: the per-employee screenshot switch can only turn screenshots **off** (or change the interval); it never overrides the org switch, team list, consent or blur rules. It is enforced in the config the agent receives and in the upload route; metadata-only rows that arrive through `agent_sync` are not gated per employee. IP addresses come from the `x-forwarded-for` header PostgREST sees (null when unavailable). Demo mode shows seeded devices/notes and refuses writes (HTTP 501).
 
 ## Retention
 
@@ -304,7 +331,7 @@ Reports page: Summary, Attendance, Timesheet, Productivity, Apps & URLs, each wi
 
 - Portal live mode loads 62 days of attendance/stats and 14 days of activity, the latter pre-aggregated in SQL (`portal_activity`: one row per employee/day/app/site instead of raw sessions), so a 50-person snapshot stays small. The dashboard polls every 30 s while the tab is visible.
 - Managers are scoped by a single `manager_id` per employee. The `is_admin` flag only gates org-level settings and the retention button; admins do not see other managers' employees. No password-reset UI.
-- Per-employee shift overrides are DB-only (`employees.shift_start` / `shift_end`); the org default is on the Settings page.
+- Per-employee shift, week-offs, screenshot switch/interval and productivity target are edited on User Detail > Settings; the org defaults are on the Settings page.
 - Real-time = polling, not Supabase Realtime.
 - **Not yet verified against a real Supabase project.** `npm run e2e` runs the real SQL in an in-process Postgres (PGlite) behind a small PostgREST/Storage test double, with the built portal and the real agent core. It does not exercise Supabase's real Storage service, Auth or RLS-with-JWT, so run the schema in a scratch project first.
 - Next: device-bound agent tokens, server-side time validation, a password-reset UI, real-device testing of capture, idle prompt and auto-start on Windows.
@@ -320,7 +347,7 @@ supabase/            schema.sql, seed.sql, data/*.csv
 scripts/generate-seed.mjs   rebuilds seed.sql + demoData.json from the CSVs (npm run seed)
 scripts/build-schema.mjs    builds schema.sql from supabase/migrations (npm run build:schema / check:schema)
 scripts/purge-retention.mjs retention fallback (service role; deletes Storage objects + rows)
-supabase/migrations/        001_initial.sql (v1 schema), 002_screenshots_retention.sql (this round, idempotent)
+supabase/migrations/        001_initial.sql, 002_screenshots_retention.sql, 003_activity_buckets.sql, 004_user_detail.sql (all idempotent)
 tests/               e2e test (npm run e2e) + PGlite-backed Supabase test double
 desktop-agent/       Electron/Node agent + tests
 ```

@@ -469,3 +469,96 @@ test('buckets: the agent syncs 5-minute buckets, the portal serves them to the m
   assert.equal(out.sql.buckets_deleted, 1)
   assert.equal((await sql(`select count(*)::int c from activity_buckets where employee_id = '${emp}'`))[0].c, before - 1)
 })
+
+test('user detail: device reported by the agent, extras scoped to the mapped manager, notes, per-employee settings and screenshot override', async () => {
+  const m1 = (await portalLogin('manager@barm.in', 'myzen123')).cookie // admin, manages everyone except Vikram
+  const m2 = (await portalLogin('manager2@barm.in', 'myzen123')).cookie // not an admin, manages Vikram only
+  const ids = Object.fromEntries((await sql(`select email, id from employees where email in ('priya.s@barm.in','vikram.s@barm.in','meera.n@barm.in')`)).map((r) => [r.email, r.id]))
+  const [priya, vikram, meera] = [ids['priya.s@barm.in'], ids['vikram.s@barm.in'], ids['meera.n@barm.in']]
+
+  // the agent tells the portal which PC this is (no service key involved: anon + token RPC)
+  const a = agent()
+  await a.core.login('priya.s@barm.in', 'myzen123')
+  let device
+  for (let i = 0; i < 20 && !device; i++) { device = (await sql(`select machine, os, agent_version, ip from devices where employee_id = '${priya}' and machine = 'test-pc'`))[0]; if (!device) await new Promise((r) => setTimeout(r, 250)) }
+  assert.equal(device.machine, 'test-pc'); assert.ok(device.os && device.agent_version)
+  assert.equal((await sql(`select count(*)::int c from devices where employee_id = '${priya}' and machine = 'test-pc'`))[0].c, 1, 'one row per employee and machine, re-registering updates it (the seed has her other PC)')
+  assert.equal((await a.core.cloud.registerDevice('bogus-token', 'x', 'y', 'z')).data?.error ?? 'unauthorized', 'unauthorized')
+
+  // extras API: session, mapping, validation
+  assert.equal((await get(`/api/user-detail?employee=${priya}`)).status, 401)
+  assert.equal((await get('/api/user-detail', m1)).status, 400)
+  assert.equal((await get(`/api/user-detail?employee=${priya}`, m2)).status, 403, 'not mapped to manager2')
+  const ex = await get(`/api/user-detail?employee=${priya}`, m1)
+  assert.equal(ex.status, 200); assert.equal(ex.headers.get('cache-control'), 'no-store')
+  const extras = await ex.json()
+  assert.ok(extras.devices.some((d) => d.machine === 'test-pc')); assert.ok(Array.isArray(extras.buckets) && extras.buckets.length > 0 && extras.buckets.every((b) => b.employee_id === priya))
+  assert.ok(extras.managers.length >= 2, 'admins get the manager list for the mapping dropdown')
+  assert.equal((await (await get(`/api/user-detail?employee=${vikram}`, m2)).json()).managers.length, 0, 'non-admins do not')
+  assert.equal((await get(`/api/user-detail?employee=${vikram}`, m1)).status, 200, 'an administrator may open any employee')
+
+  // notes: mapped manager or admin writes; only the author or an admin deletes
+  const note = await send('POST', '/api/user-detail/notes', { employee: priya, body: 'Great sprint demo', kind: 'feedback' }, m1)
+  assert.equal(note.status, 200, await note.clone().text())
+  const noteId = (await note.json()).id
+  assert.equal((await send('POST', '/api/user-detail/notes', { employee: priya, body: 'x' }, m2)).status, 403)
+  assert.equal((await send('POST', '/api/user-detail/notes', { employee: priya, body: '   ' }, m1)).status, 400)
+  assert.equal((await send('POST', '/api/user-detail/notes', { employee: priya, body: 'y'.repeat(2001) }, m1)).status, 400)
+  assert.equal((await send('POST', '/api/user-detail/notes', { employee: 'nope', body: 'x' }, m1)).status, 400)
+  assert.equal((await send('POST', '/api/user-detail/notes', { employee: priya, body: 'x' })).status, 401)
+  const listed = (await (await get(`/api/user-detail?employee=${priya}`, m1)).json()).notes
+  assert.deepEqual(listed.filter((n) => n.id === noteId).map((n) => [n.kind, n.body, n.author_name]), [['feedback', 'Great sprint demo', 'B-Arm Manager']])
+  assert.ok(listed.length >= 2, 'the seed note is listed too')
+  assert.equal((await send('DELETE', `/api/user-detail/notes?id=${noteId}`, undefined, m2)).status, 403, 'other manager')
+  const vNote = await send('POST', '/api/user-detail/notes', { employee: vikram, body: 'Admin note on a team the admin does not manage' }, m1)
+  assert.equal(vNote.status, 200, 'admins can write notes for any employee')
+  assert.equal((await send('DELETE', `/api/user-detail/notes?id=${(await vNote.json()).id}`, undefined, m2)).status, 403, 'a non-admin manager cannot delete another manager\'s note')
+  assert.equal((await send('DELETE', `/api/user-detail/notes?id=${noteId}`, undefined, m1)).status, 200)
+  assert.equal((await sql(`select count(*)::int c from manager_notes where id = '${noteId}'`))[0].c, 0)
+
+  // per-employee settings: validation, scoping, admin-only manager mapping
+  const put = (body, cookie = m1) => send('PUT', '/api/user-detail/settings', body, cookie)
+  assert.equal((await put({ employee: priya, week_offs: [7] })).status, 400)
+  assert.equal((await put({ employee: priya, week_offs: [0, 1, 2, 3, 4, 5, 6] })).status, 400)
+  assert.equal((await put({ employee: priya, productivity_target: 0 })).status, 400)
+  assert.equal((await put({ employee: priya, screenshot_interval_minutes: 500 })).status, 400)
+  assert.equal((await put({ employee: priya, shift_start: '25:00' })).status, 400)
+  assert.equal((await put({ employee: priya, screenshots_enabled: 'maybe' })).status, 400)
+  assert.equal((await put({ employee: priya })).status, 400, 'nothing to save')
+  assert.equal((await put({ employee: priya, service_role_key: 'x', is_admin: true })).status, 400, 'unknown fields are never written')
+  assert.equal((await put({ employee: priya, productivity_target: 80 }, m2)).status, 403, 'not mapped to manager2')
+  assert.equal((await put({ employee: vikram, manager_id: priya }, m2)).status, 403, 'only admins remap')
+  assert.equal((await put({ employee: priya, manager_id: priya })).status, 400, 'the new manager must be a manager')
+  const ok = await put({ employee: priya, week_offs: [6, 0, 6], productivity_target: 80, shift_start: '10:00', shift_end: '19:00', screenshot_interval_minutes: 5 })
+  assert.equal(ok.status, 200, await ok.clone().text())
+  const row = (await sql(`select week_offs::text w, productivity_target t, shift_start::text s, screenshot_interval_minutes i from employees where id = '${priya}'`))[0]
+  assert.deepEqual([row.w, row.t, row.s.slice(0, 5), row.i], ['{0,6}', 80, '10:00', 5])
+  const snap = await (await get('/api/snapshot', m1)).json()
+  const pe = snap.employees.find((e) => e.id === priya)
+  assert.deepEqual([pe.week_offs, pe.productivity_target, pe.screenshot_interval_minutes], [[0, 6], 80, 5])
+  assert.equal((await put({ employee: priya, week_offs: null, productivity_target: null, shift_start: null, shift_end: null, screenshot_interval_minutes: null })).status, 200)
+  assert.equal((await sql(`select week_offs is null a, productivity_target is null b from employees where id = '${priya}'`))[0].a, true)
+  const mgr2 = (await sql(`select id from employees where email = 'manager2@barm.in'`))[0].id
+  assert.equal((await put({ employee: priya, manager_id: mgr2 })).status, 200)
+  assert.ok((await (await get('/api/snapshot', m2)).json()).employees.some((e) => e.id === priya), 'the new manager sees the employee at once')
+  assert.ok(!(await (await get('/api/snapshot', m1)).json()).employees.some((e) => e.id === priya))
+  assert.equal((await put({ employee: priya, manager_id: (await sql(`select id from employees where email = 'manager@barm.in'`))[0].id }, m1)).status, 200, 'admin can still change it back')
+
+  // per-employee screenshot switch: the config the agent gets and the upload route both honour it, but it can never enable what the org forbids
+  await sql(`update system_config set config_value = 'true' where config_key = 'screenshots_enabled'; update system_config set config_value = '["*"]' where config_key = 'screenshot_teams'`)
+  const mAgent = agent({ screenshots: { enabled: true, teams: [], intervalMinutes: 10 } })
+  mAgent.core.screenshots.capturer = async () => PNG
+  await mAgent.core.login('meera.n@barm.in', 'myzen123')
+  const token = mAgent.core.store.session.token
+  const upload = (n) => fetch(`${PORTAL}/api/agent/screenshot`, { method: 'POST', body: PNG, headers: { Authorization: `Bearer ${token}`, 'X-Shot-Id': `44444444-4444-4444-8444-44444444444${n}`, 'X-Captured-At': new Date().toISOString() } })
+  assert.equal((await put({ employee: meera, screenshots_enabled: false, screenshot_interval_minutes: 3 })).status, 200)
+  assert.equal((await upload(1)).status, 403, 'upload refused for this employee')
+  await mAgent.core.refreshConfig()
+  assert.equal(mAgent.core.store.session.config.screenshots_enabled, 'false'); assert.equal(mAgent.core.store.session.config.screenshot_interval_minutes, '3')
+  assert.equal((await put({ employee: meera, screenshots_enabled: true })).status, 200)
+  await mAgent.core.refreshConfig()
+  assert.equal(mAgent.core.store.session.config.screenshots_enabled, 'true', 'org value untouched by "true"')
+  await sql(`update system_config set config_value = 'false' where config_key = 'screenshots_enabled'`)
+  assert.equal((await upload(2)).status, 403, 'a per-employee "on" cannot override an org "off"')
+  await put({ employee: meera, screenshots_enabled: null, screenshot_interval_minutes: null })
+})
