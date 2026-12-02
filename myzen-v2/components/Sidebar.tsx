@@ -61,7 +61,7 @@ export default function Sidebar({ children }: SidebarProps) {
 
   return (
     <div className="min-h-screen bg-gray-50">
-      <div className="lg:hidden fixed top-0 left-0 right-0 bg-white border-b border-gray-200 z-40 px-4 py-3">
+      <div className="print:hidden lg:hidden fixed top-0 left-0 right-0 bg-white border-b border-gray-200 z-40 px-4 py-3">
         <div className="flex items-center justify-between">
           <div className="flex items-center space-x-3">
             <div className="w-8 h-8 bg-blue-500 rounded-lg flex items-center justify-center">
@@ -79,14 +79,14 @@ export default function Sidebar({ children }: SidebarProps) {
       </div>
 
       <div
-        className={`fixed inset-0 bg-black/50 z-30 lg:hidden transition-opacity ${
+        className={`print:hidden fixed inset-0 bg-black/50 z-30 lg:hidden transition-opacity ${
           isMobileMenuOpen ? 'opacity-100' : 'opacity-0 pointer-events-none'
         }`}
         onClick={() => setIsMobileMenuOpen(false)}
       />
 
       <aside
-        className={`fixed top-0 left-0 h-full w-64 bg-white border-r border-gray-200 z-40 transition-transform lg:translate-x-0 ${
+        className={`print:hidden fixed top-0 left-0 h-full w-64 bg-white border-r border-gray-200 z-40 transition-transform lg:translate-x-0 ${
           isMobileMenuOpen ? 'translate-x-0' : '-translate-x-full'
         }`}
       >
@@ -150,7 +150,7 @@ export default function Sidebar({ children }: SidebarProps) {
         </div>
       </aside>
 
-      <main className="lg:pl-64 pt-16 lg:pt-0">
+      <main className="lg:pl-64 pt-16 lg:pt-0 print:pt-0 print:pl-0">
         <div className="p-6 lg:p-8">
           {snap?.warning && (
             <div className="mb-6 rounded-lg border border-amber-300 bg-amber-50 px-4 py-3 text-sm text-amber-800">{snap.warning}</div>

@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto'
 import { NextRequest, NextResponse } from 'next/server'
 import { demoBlocked, isAdmin, requireManager } from '@/lib/admin.server'
 import { serviceClient, supabaseConfigured } from '@/lib/data.server'
@@ -17,9 +18,10 @@ export async function POST(req: NextRequest) {
   if (!body || body.length > 2000) return NextResponse.json({ error: 'Write a note of 1-2000 characters.' }, { status: 400 })
   const kind = b.kind === 'feedback' ? 'feedback' : 'note'
   if (!(await canManageEmployee(r.manager, b.employee))) return NextResponse.json({ error: 'Not one of your employees' }, { status: 403 })
-  const { data, error } = await serviceClient().from('manager_notes').insert({ employee_id: b.employee, author_id: r.manager.id, kind, body }).select('id').single()
+  const id = randomUUID()
+  const { error } = await serviceClient().from('manager_notes').insert({ id, employee_id: b.employee, author_id: r.manager.id, kind, body })
   if (error) return NextResponse.json({ error: error.message }, { status: 502 })
-  return NextResponse.json({ ok: true, id: data.id })
+  return NextResponse.json({ ok: true, id })
 }
 
 export async function DELETE(req: NextRequest) {

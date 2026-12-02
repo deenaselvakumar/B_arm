@@ -9,6 +9,7 @@ interface Employee { id: string; name: string; email: string; department: string
 interface Resp { mode: 'demo' | 'supabase'; enabled: boolean; teams?: string[]; employees: Employee[]; items: Item[]; note?: string; error?: string }
 
 const istDay = (d = new Date()) => d.toLocaleDateString('en-CA', { timeZone: 'Asia/Kolkata' })
+const istClock = (iso: string) => new Date(iso).toLocaleTimeString('en-GB', { timeZone: 'Asia/Kolkata', hour: '2-digit', minute: '2-digit', hour12: false })
 const istTime = (iso: string) => new Date(iso).toLocaleString('en-IN', { timeZone: 'Asia/Kolkata', day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit' })
 
 // Manager-only gallery. Everything it shows comes from /api/screenshots, which only returns employees mapped to the
@@ -20,6 +21,8 @@ export default function ScreenshotGallery({ employeeId }: { employeeId?: string 
   const [data, setData] = useState<Resp | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [open, setOpen] = useState<Item | null>(null)
+  const [tFrom, setTFrom] = useState('00:00')
+  const [tTo, setTTo] = useState('23:59')
 
   useEffect(() => { if (employeeId !== undefined) setEmployee(employeeId) }, [employeeId])
 
@@ -38,6 +41,9 @@ export default function ScreenshotGallery({ employeeId }: { employeeId?: string 
 
   useEffect(() => { load() }, [load])
 
+  const shown = (data?.items ?? []).filter((i) => { const t = istClock(i.captured_at); return t >= tFrom && t <= tTo })
+  const byDay = new Map<string, Item[]>()
+  for (const i of shown) byDay.set(istDay(new Date(i.captured_at)), [...(byDay.get(istDay(new Date(i.captured_at))) ?? []), i])
   const name = (id: string) => data?.employees.find((e) => e.id === id)?.name ?? 'Unknown'
 
   return (
@@ -52,6 +58,14 @@ export default function ScreenshotGallery({ employeeId }: { employeeId?: string 
           </label>
         )}
         <DateRange from={from} to={to} max={istDay()} onChange={(f, t) => { setFrom(f); setTo(t) }} />
+        <div className="flex items-end gap-2" data-testid="shot-time-filter">
+          <label className="text-sm text-gray-600">From time
+            <input type="time" value={tFrom} onChange={(e) => setTFrom(e.target.value || '00:00')} className="block mt-1 border border-gray-300 rounded-lg px-3 py-2 bg-white text-gray-900 text-sm" />
+          </label>
+          <label className="text-sm text-gray-600">To time
+            <input type="time" value={tTo} onChange={(e) => setTTo(e.target.value || '23:59')} className="block mt-1 border border-gray-300 rounded-lg px-3 py-2 bg-white text-gray-900 text-sm" />
+          </label>
+        </div>
         <button onClick={load} className="px-4 py-2 text-sm bg-white border border-gray-200 rounded-lg hover:bg-gray-50">Refresh</button>
       </div>
 
@@ -67,26 +81,32 @@ export default function ScreenshotGallery({ employeeId }: { employeeId?: string 
         <p className="text-sm text-gray-600">No employees are mapped to you yet. Add one on the Employees page.</p>
       )}
 
-      {data && data.items.length === 0 && data.mode === 'supabase' && data.employees.length > 0 && (
-        <div className="text-center text-gray-500 py-12"><Camera className="w-8 h-8 mx-auto mb-2 text-gray-300" />No screenshots in this date range.</div>
+      {data && shown.length === 0 && data.mode === 'supabase' && data.employees.length > 0 && (
+        <div className="text-center text-gray-500 py-12"><Camera className="w-8 h-8 mx-auto mb-2 text-gray-300" />No screenshots in this date and time range.</div>
       )}
 
-      <div className="grid grid-cols-2 md:grid-cols-3 xl:grid-cols-4 gap-4">
-        {data?.items.map((s) => (
-          <button key={s.id} onClick={() => s.uploaded && setOpen(s)} className="text-left bg-white border border-gray-200 rounded-lg overflow-hidden hover:shadow">
-            {s.uploaded ? (
-              // eslint-disable-next-line @next/next/no-img-element
-              <img src={`/api/screenshots/${s.id}/image?kind=list`} alt={`Screenshot of ${name(s.employee_id)} at ${istTime(s.captured_at)}`} loading="lazy" className="w-full h-32 object-cover bg-gray-100" />
-            ) : (
-              <div className="h-32 bg-gray-100 flex items-center justify-center text-xs text-gray-500 px-2 text-center">Image not uploaded (metadata only)</div>
-            )}
-            <div className="p-2 text-xs">
-              <p className="font-medium text-gray-900">{name(s.employee_id)}</p>
-              <p className="text-gray-500">{istTime(s.captured_at)} IST{s.app_name ? ` · ${s.app_name}` : ''}</p>
-            </div>
-          </button>
-        ))}
-      </div>
+      {[...byDay.entries()].sort((a, b) => b[0].localeCompare(a[0])).map(([day, items]) => (
+        <section key={day} aria-label={day} data-testid="shot-day">
+          <h4 className="text-sm font-semibold text-gray-700 mb-2">{new Date(`${day}T00:00:00Z`).toLocaleDateString('en-GB', { weekday: 'long', day: '2-digit', month: 'short', year: 'numeric', timeZone: 'UTC' })} <span className="font-normal text-gray-500">· {items.length}</span></h4>
+          <div className="grid grid-cols-2 md:grid-cols-3 xl:grid-cols-4 gap-4">
+            {items.map((s) => (
+              <button key={s.id} onClick={() => s.uploaded && setOpen(s)} className="text-left bg-white border border-gray-200 rounded-lg overflow-hidden hover:shadow relative">
+                {s.blurred && <span className="absolute top-1 right-1 z-10 text-[10px] px-1.5 py-0.5 rounded bg-gray-900/80 text-white">blurred</span>}
+                {s.uploaded ? (
+                  // eslint-disable-next-line @next/next/no-img-element
+                  <img src={`/api/screenshots/${s.id}/image?kind=list`} alt={`Screenshot of ${name(s.employee_id)} at ${istTime(s.captured_at)}`} loading="lazy" className="w-full h-32 object-cover bg-gray-100" />
+                ) : (
+                  <div className="h-32 bg-gray-100 flex items-center justify-center text-xs text-gray-500 px-2 text-center">Image not uploaded (metadata only)</div>
+                )}
+                <div className="p-2 text-xs">
+                  <p className="font-medium text-gray-900">{name(s.employee_id)}</p>
+                  <p className="text-gray-500">{istTime(s.captured_at)} IST{s.app_name ? ` · ${s.app_name}` : ''}</p>
+                </div>
+              </button>
+            ))}
+          </div>
+        </section>
+      ))}
 
       {open && (
         <div className="fixed inset-0 z-50 bg-black/70 flex items-center justify-center p-6" onClick={() => setOpen(null)} role="dialog" aria-modal="true">
