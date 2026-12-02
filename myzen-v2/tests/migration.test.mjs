@@ -206,3 +206,62 @@ test('agent_sync stores 5-minute buckets, clamps them, replaces on re-sync and d
   await as(db, 'anon', async () => { assert.equal((await db.query('select * from activity_buckets')).rows.length, 0, 'RLS: the public key sees no buckets') })
   await db.close()
 })
+
+test('004: upgrade is idempotent; devices, per-employee overrides and manager_notes RLS (mapped manager, other manager, admin)', async () => {
+  const db = await newDb()
+  for (const f of ['001_initial', '002_screenshots_retention', '003_activity_buckets']) await db.exec(read(`migrations/${f}.sql`))
+  const M1 = '00000000-0000-4000-8000-000000000001', M2 = '00000000-0000-4000-8000-000000000003', ADM = '00000000-0000-4000-8000-000000000004', E1 = '00000000-0000-4000-8000-000000000002'
+  await db.exec(`
+    insert into employees (id, email, name, department, is_manager, is_admin, password_hash) values
+      ('${M1}', 'm1@barm.in', 'M1', 'Management', true, false, null), ('${M2}', 'm2@barm.in', 'M2', 'Management', true, false, null),
+      ('${ADM}', 'adm@barm.in', 'Adm', 'Management', true, true, null), ('${E1}', 'e@barm.in', 'Emp', 'Engineering', false, false, crypt('pw12345678', gen_salt('bf')));
+    update employees set manager_id = '${M1}' where id = '${E1}';
+    update system_config set config_value = '15' where config_key = 'grace_minutes';
+    insert into timesheet_entries (employee_id, entry_date, hours, description) values ('${E1}', '2026-10-05', 1, 'old row');`)
+  await db.exec(read('migrations/004_user_detail.sql'))
+  await db.exec(read('migrations/004_user_detail.sql'))
+  assert.equal((await q(db, `select config_value v from system_config where config_key = 'grace_minutes'`))[0].v, '15', 'existing config untouched')
+  assert.equal((await q(db, `select config_value v from system_config where config_key = 'wellness_overwork_pct'`))[0].v, '110')
+  assert.equal((await q(db, `select count(*)::int c from timesheet_entries where project is null`))[0].c, 1, 'old timesheet rows survive, project is optional')
+  assert.equal((await q(db, `select week_offs, screenshots_enabled, productivity_target from employees where id = '${E1}'`))[0].week_offs, null)
+  await assert.rejects(db.query(`update employees set productivity_target = 150 where id = '${E1}'`), /check/)
+  await assert.rejects(db.query(`update employees set screenshot_interval_minutes = 0 where id = '${E1}'`), /check/)
+
+  // devices: registered through the agent token, upserted per machine
+  const login = (await q(db, `select agent_login('e@barm.in', 'pw12345678', 'PC-1') j`))[0].j
+  const reg = async (os, v, machine = 'PC-1') => as(db, 'anon', async () => (await q(db, `select agent_register_device($1, $2, $3, $4) j`, [login.token, machine, os, v]))[0].j)
+  assert.deepEqual(await reg('Windows 11', '0.2.0'), { ok: true })
+  assert.deepEqual(await reg(null, '0.3.0'), { ok: true })
+  await reg('macOS', '0.3.0', 'MAC-2')
+  const dev = await q(db, `select machine, os, agent_version from devices where employee_id = '${E1}' order by machine`)
+  assert.deepEqual(dev, [{ machine: 'MAC-2', os: 'macOS', agent_version: '0.3.0' }, { machine: 'PC-1', os: 'Windows 11', agent_version: '0.3.0' }], 'a null value keeps the known OS')
+  assert.deepEqual(await as(db, 'anon', async () => (await q(db, `select agent_register_device('bad', 'x') j`))[0].j), { error: 'unauthorized' })
+
+  // per-employee screenshot overrides reach the agent, and can only narrow
+  await db.exec(`update system_config set config_value = 'true' where config_key = 'screenshots_enabled'`)
+  let cfg = (await q(db, `select agent_config_payload('${E1}') j`))[0].j.config
+  assert.equal(cfg.screenshots_enabled, 'true'); assert.equal(cfg.screenshot_interval_minutes, '10')
+  await db.exec(`update employees set screenshot_interval_minutes = 20, screenshots_enabled = true where id = '${E1}'`)
+  cfg = (await q(db, `select agent_config_payload('${E1}') j`))[0].j.config
+  assert.equal(cfg.screenshot_interval_minutes, '20'); assert.equal(cfg.screenshots_enabled, 'true', 'true cannot bypass the org gates; it just does not narrow')
+  await db.exec(`update employees set screenshots_enabled = false where id = '${E1}'`)
+  assert.equal((await q(db, `select agent_config_payload('${E1}') j`))[0].j.config.screenshots_enabled, 'false')
+
+  // manager_notes RLS for JWT clients
+  await db.exec(`insert into manager_notes (employee_id, author_id, body) values ('${E1}', '${M1}', 'Great sprint')`)
+  const as_ = async (sub, fn) => as(db, 'authenticated', async () => { await db.exec(`select set_config('request.jwt.claims', '{"sub":"${sub}"}', false)`); return fn() })
+  const count = (sub) => as_(sub, async () => (await q(db, 'select count(*)::int c from manager_notes'))[0].c)
+  assert.equal(await count(M1), 1, 'the mapped manager sees the note')
+  assert.equal(await count(M2), 0, 'another manager does not')
+  assert.equal(await count(ADM), 1, 'an admin sees everything')
+  await as_(M1, async () => { await db.exec(`insert into manager_notes (employee_id, author_id, body, kind) values ('${E1}', '${M1}', 'Please log time daily', 'feedback')`) })
+  await as_(M2, async () => { await assert.rejects(db.exec(`insert into manager_notes (employee_id, author_id, body) values ('${E1}', '${M2}', 'sneaky')`), /row-level security/) })
+  await as_(M1, async () => { await assert.rejects(db.exec(`insert into manager_notes (employee_id, author_id, body) values ('${E1}', '${ADM}', 'forged author')`), /row-level security/) })
+  await as_(M2, async () => { await db.exec(`delete from manager_notes`) })
+  assert.equal((await q(db, 'select count(*)::int c from manager_notes'))[0].c, 2, 'M2 cannot delete')
+  await as_(ADM, async () => { await db.exec(`delete from manager_notes where kind = 'feedback'`) })
+  assert.equal((await q(db, 'select count(*)::int c from manager_notes'))[0].c, 1, 'an admin can delete')
+  await db.exec(`select set_config('request.jwt.claims', '', false); set role anon`)
+  assert.equal((await q(db, 'select count(*)::int c from manager_notes'))[0].c, 0, 'no JWT, no rows')
+  await db.exec('reset role')
+})

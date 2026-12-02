@@ -13,6 +13,11 @@ export interface EmployeeRow {
   last_seen: string | null
   shift_start?: string | null
   shift_end?: string | null
+  /** Migration 004 per-employee settings (null/undefined = follow the organisation). */
+  week_offs?: number[] | null
+  screenshots_enabled?: boolean | null
+  screenshot_interval_minutes?: number | null
+  productivity_target?: number | null
 }
 
 export interface DailyStatRow {
@@ -59,6 +64,7 @@ export interface TimesheetEntryRow {
   description: string | null
   entry_type: string
   approved: boolean
+  project?: string | null
 }
 
 export interface SessionRow {
@@ -85,6 +91,12 @@ export interface SnapshotConfig {
   shiftEnd: string
   graceMinutes: number
   policyVersion: string
+  screenshotIntervalMinutes: number
+  weekOffs: number[] // 0 = Sunday .. 6 = Saturday
+  saturdayHours: number
+  leaveExcluded: boolean
+  productivityTarget: number
+  wellness: { overworkPct: number; overtimeDays: number; overtimeHours: number; underPct: number; weekendDays: number }
 }
 
 export interface Snapshot {

@@ -3,6 +3,7 @@ import { createClient, SupabaseClient } from '@supabase/supabase-js'
 import demo from './demoData.json'
 import type { Snapshot, EmployeeRow, Presence, SessionRow, SnapshotConfig } from './types'
 import type { Manager } from './auth.server'
+import { parseWeekdays } from './settings'
 
 const ONLINE_WINDOW_MS = 3 * 60 * 1000
 const HISTORY_DAYS = 62
@@ -72,6 +73,8 @@ export function demoIsAdmin(managerId: string) {
 
 export const DEFAULT_CONFIG: SnapshotConfig = {
   screenshotsEnabled: false, idleThresholdSeconds: 300, shiftStart: '09:00', shiftEnd: '18:00', graceMinutes: 10, policyVersion: '1',
+  screenshotIntervalMinutes: 10, weekOffs: [0], saturdayHours: 7, leaveExcluded: true, productivityTarget: 75,
+  wellness: { overworkPct: 110, overtimeDays: 3, overtimeHours: 2, underPct: 60, weekendDays: 3 },
 }
 
 export function configFrom(c: Record<string, string>): SnapshotConfig {
@@ -84,6 +87,18 @@ export function configFrom(c: Record<string, string>): SnapshotConfig {
     shiftEnd: hhmm(c.shift_end, DEFAULT_CONFIG.shiftEnd),
     graceMinutes: num(c.grace_minutes, DEFAULT_CONFIG.graceMinutes),
     policyVersion: c.monitoring_policy_version || DEFAULT_CONFIG.policyVersion,
+    screenshotIntervalMinutes: num(c.screenshot_interval_minutes, DEFAULT_CONFIG.screenshotIntervalMinutes),
+    weekOffs: parseWeekdays(c.weekoff_days, DEFAULT_CONFIG.weekOffs),
+    saturdayHours: num(c.saturday_shift_hours, DEFAULT_CONFIG.saturdayHours),
+    leaveExcluded: c.leave_excluded_from_attendance !== 'false',
+    productivityTarget: num(c.productivity_target, DEFAULT_CONFIG.productivityTarget),
+    wellness: {
+      overworkPct: num(c.wellness_overwork_pct, DEFAULT_CONFIG.wellness.overworkPct),
+      overtimeDays: num(c.wellness_overtime_days, DEFAULT_CONFIG.wellness.overtimeDays),
+      overtimeHours: num(c.wellness_overtime_hours, DEFAULT_CONFIG.wellness.overtimeHours),
+      underPct: num(c.wellness_under_pct, DEFAULT_CONFIG.wellness.underPct),
+      weekendDays: num(c.wellness_weekend_days, DEFAULT_CONFIG.wellness.weekendDays),
+    },
   }
 }
 
@@ -138,7 +153,7 @@ export async function getSnapshot(manager: Manager): Promise<Snapshot> {
     const sessionTs = `${daysBefore(today, SESSION_DAYS)}T00:00:00+05:30`
 
     const employees = await fetchAll<EmployeeRow>((a, b) =>
-      sb.from('employees').select('id,email,name,department,role,is_manager,manager_id,status,last_seen,shift_start,shift_end').eq('manager_id', manager.id).order('name').range(a, b))
+      sb.from('employees').select('id,email,name,department,role,is_manager,manager_id,status,last_seen,shift_start,shift_end,week_offs,screenshots_enabled,screenshot_interval_minutes,productivity_target').eq('manager_id', manager.id).order('name').range(a, b))
     const ids = employees.map((e) => e.id)
     const none = <T,>() => Promise.resolve([] as T[])
     const [dailyStats, punches, breaks, timesheet, activity, cfg, consents, holidays, leaves, me] = await Promise.all([
@@ -182,6 +197,6 @@ export async function getSnapshot(manager: Manager): Promise<Snapshot> {
     }
   } catch (e) {
     const msg = e instanceof Error ? e.message : String(e)
-    return demoSnapshot(manager, `Supabase is configured but could not be read (${msg}). Showing demo data instead. Have you applied supabase/migrations/002_screenshots_retention.sql (or schema.sql)?`)
+    return demoSnapshot(manager, `Supabase is configured but could not be read (${msg}). Showing demo data instead. Have you applied the migrations up to supabase/migrations/004_user_detail.sql (or schema.sql)?`)
   }
 }

@@ -26,9 +26,9 @@ export async function POST(req: NextRequest) {
   if (authErr) return NextResponse.json({ error: 'Auth service error' }, { status: 502 })
   if (!empId) return NextResponse.json({ error: 'Invalid or expired token' }, { status: 401 })
 
-  const { data: emp } = await sb.from('employees').select('id,department').eq('id', empId).single()
+  const { data: emp } = await sb.from('employees').select('id,department,screenshots_enabled').eq('id', empId).single()
   const cfg = await orgConfig()
-  if (!cfg.enabled || !emp || !(cfg.teams.includes('*') || (emp.department && cfg.teams.includes(emp.department)))) {
+  if (!cfg.enabled || !emp || emp.screenshots_enabled === false || !(cfg.teams.includes('*') || (emp.department && cfg.teams.includes(emp.department)))) {
     return NextResponse.json({ error: 'Screenshots are not enabled for this employee.' }, { status: 403 })
   }
 

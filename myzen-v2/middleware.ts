@@ -11,5 +11,5 @@ export async function middleware(req: NextRequest) {
 }
 
 export const config = {
-  matcher: ['/dashboard/:path*', '/real-time/:path*', '/analytics/:path*', '/reports/:path*', '/user-detail/:path*', '/screenshots/:path*', '/employees/:path*', '/settings/:path*', '/rules/:path*', '/calendar/:path*', '/api/snapshot', '/api/buckets', '/api/screenshots/:path*', '/api/employees', '/api/settings', '/api/rules', '/api/calendar', '/api/audit'],
+  matcher: ['/dashboard/:path*', '/real-time/:path*', '/analytics/:path*', '/reports/:path*', '/user-detail/:path*', '/screenshots/:path*', '/employees/:path*', '/settings/:path*', '/rules/:path*', '/calendar/:path*', '/api/snapshot', '/api/buckets', '/api/user-detail/:path*', '/api/screenshots/:path*', '/api/employees', '/api/settings', '/api/rules', '/api/calendar', '/api/audit'],
 }

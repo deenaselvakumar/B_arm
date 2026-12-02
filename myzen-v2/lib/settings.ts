@@ -1,6 +1,6 @@
 // Org-level settings that the Settings page may edit (a whitelist: nothing else in system_config is writable from
 // the portal). Shared by the API (validation) and the page (form), so limits can never drift apart.
-export type SettingKind = 'int' | 'bool' | 'onoff' | 'time' | 'teams' | 'version'
+export type SettingKind = 'int' | 'bool' | 'onoff' | 'time' | 'teams' | 'weekdays' | 'version'
 export interface SettingDef {
   key: string
   label: string
@@ -8,7 +8,7 @@ export interface SettingDef {
   min?: number
   max?: number
   unit?: string
-  group: 'Screenshots' | 'Retention' | 'Monitoring' | 'Shifts'
+  group: 'Screenshots' | 'Retention' | 'Monitoring' | 'Shifts' | 'Working days' | 'Wellness'
   help: string
   default: string
 }
@@ -28,6 +28,15 @@ export const SETTING_DEFS: SettingDef[] = [
   { key: 'shift_start', label: 'Shift start (IST)', kind: 'time', group: 'Shifts', default: '09:00', help: 'Default for everyone; per-employee overrides live in employees.shift_start.' },
   { key: 'shift_end', label: 'Shift end (IST)', kind: 'time', group: 'Shifts', default: '18:00', help: 'Overtime = worked time beyond (end - start).' },
   { key: 'grace_minutes', label: 'Grace period', kind: 'int', min: 0, max: 120, unit: 'minutes', group: 'Shifts', default: '10', help: 'Logins up to this many minutes after start (and logouts before end) are not flagged.' },
+  { key: 'weekoff_days', label: 'Weekly off days', kind: 'weekdays', group: 'Working days', default: '[0]', help: 'Weekday numbers, 0 = Sunday ... 6 = Saturday, comma-separated (default 0). Per-employee override: User Detail > Settings.' },
+  { key: 'saturday_shift_hours', label: 'Saturday shift hours', kind: 'int', min: 1, max: 12, unit: 'hours', group: 'Working days', default: '7', help: 'Expected hours on a working Saturday, used for the capacity score.' },
+  { key: 'leave_excluded_from_attendance', label: 'Approved leave leaves the attendance denominator', kind: 'bool', group: 'Working days', default: 'true', help: 'Attendance % = days present / working days. True removes approved-leave days from working days; false counts them.' },
+  { key: 'productivity_target', label: 'Productivity target', kind: 'int', min: 1, max: 100, unit: '%', group: 'Working days', default: '75', help: 'Goal line on charts and the benchmark in Highlights. Per-employee override: User Detail > Settings.' },
+  { key: 'wellness_overwork_pct', label: 'Overworked above', kind: 'int', min: 100, max: 200, unit: '% of shift', group: 'Wellness', default: '110', help: 'Average online hours over the last 14 days above this share of the shift = OVERWORKED.' },
+  { key: 'wellness_overtime_days', label: 'Overtime days for OVERWORKED', kind: 'int', min: 1, max: 14, unit: 'days', group: 'Wellness', default: '3', help: 'This many days (in 14) above the overtime hours below = OVERWORKED.' },
+  { key: 'wellness_overtime_hours', label: 'Overtime hours per day', kind: 'int', min: 1, max: 8, unit: 'hours', group: 'Wellness', default: '2', help: 'A day with more overtime than this counts towards the line above.' },
+  { key: 'wellness_under_pct', label: 'Underutilized below', kind: 'int', min: 10, max: 100, unit: '% of shift', group: 'Wellness', default: '60', help: 'Average online hours below this share of the shift = UNDERUTILIZED.' },
+  { key: 'wellness_weekend_days', label: 'Weekend days for BURNOUT RISK', kind: 'int', min: 1, max: 14, unit: 'days', group: 'Wellness', default: '3', help: 'Worked week-off days in the last 14 days that count as frequent weekend work.' },
 ]
 
 const BY_KEY = new Map(SETTING_DEFS.map((d) => [d.key, d]))
@@ -53,6 +62,11 @@ export function validateSetting(key: string, raw: unknown): { ok: true; value: s
       return /^([01]\d|2[0-3]):[0-5]\d$/.test(v) ? { ok: true, value: v } : bad('use HH:MM, for example 09:00.')
     case 'version':
       return /^\d{1,6}$/.test(v) ? { ok: true, value: String(Number(v)) } : bad('must be a whole number.')
+    case 'weekdays': {
+      const list = v.startsWith('[') ? (() => { try { return JSON.parse(v) } catch { return null } })() : v.split(',').map((x) => x.trim()).filter(Boolean).map(Number)
+      if (!Array.isArray(list) || list.length > 6 || list.some((x) => !Number.isInteger(x) || x < 0 || x > 6)) return bad('use weekday numbers 0-6 (0 = Sunday), at most six of them.')
+      return { ok: true, value: JSON.stringify([...new Set(list as number[])].sort()) }
+    }
     case 'teams': {
       let list: unknown
       try { list = v.startsWith('[') ? JSON.parse(v) : v.split(',').map((x) => x.trim()).filter(Boolean) } catch { return bad('could not read the list.') }
@@ -62,6 +76,7 @@ export function validateSetting(key: string, raw: unknown): { ok: true; value: s
   }
 }
 
+export const parseWeekdays = (v: string | undefined, fallback: number[] = [0]): number[] => { try { const a = JSON.parse(v || ''); return Array.isArray(a) ? a.map(Number).filter((n) => Number.isInteger(n) && n >= 0 && n <= 6) : fallback } catch { return fallback } }
 export const teamsToText = (json: string) => { try { return (JSON.parse(json) as string[]).join(', ') } catch { return '' } }
 
 // Storage estimate for the Settings page / README (screens x hours x shots-per-hour x average size).

@@ -6,9 +6,9 @@ import { inputCls } from '@/components/Controls'
 import { SETTING_DEFS, storageEstimate, teamsToText, type SettingDef } from '@/lib/settings'
 
 type Values = Record<string, string>
-const GROUPS = ['Screenshots', 'Retention', 'Monitoring', 'Shifts'] as const
+const GROUPS = ['Screenshots', 'Retention', 'Monitoring', 'Shifts', 'Working days', 'Wellness'] as const
 
-const toForm = (v: Values): Values => Object.fromEntries(SETTING_DEFS.map((d) => [d.key, d.kind === 'teams' ? teamsToText(v[d.key] ?? d.default) : v[d.key] ?? d.default]))
+const toForm = (v: Values): Values => Object.fromEntries(SETTING_DEFS.map((d) => [d.key, (d.kind === 'teams' || d.kind === 'weekdays') ? teamsToText(v[d.key] ?? d.default) : v[d.key] ?? d.default]))
 
 export default function SettingsPage() {
   const { snap, refresh } = useSnapshot()
@@ -55,7 +55,7 @@ export default function SettingsPage() {
     if (d.kind === 'onoff') return <select {...common}><option value="on">On</option><option value="off">Off</option></select>
     if (d.kind === 'time') return <input type="time" {...common} />
     if (d.kind === 'int' || d.kind === 'version') return <input type="number" min={d.min} max={d.max} {...common} />
-    return <input type="text" placeholder="e.g. Engineering, AI/ML or *" {...common} />
+    return <input type="text" placeholder={d.kind === 'weekdays' ? 'e.g. 0 or 0, 6' : 'e.g. Engineering, AI/ML or *'} {...common} />
   }
 
   return (

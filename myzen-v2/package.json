@@ -12,7 +12,7 @@
     "build:schema": "node scripts/build-schema.mjs",
     "check:schema": "node scripts/build-schema.mjs --check",
     "purge:retention": "node scripts/purge-retention.mjs",
-    "test": "node --test tests/lib.test.mjs tests/migration.test.mjs"
+    "test": "node --test tests/lib.test.mjs tests/user-report.test.mjs tests/migration.test.mjs"
   },
   "dependencies": {
     "@supabase/supabase-js": "^2.118.0",

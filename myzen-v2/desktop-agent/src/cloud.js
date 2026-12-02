@@ -53,6 +53,9 @@ class Cloud {
   acceptConsent(token, version, device) {
     return this._rpc('agent_accept_consent', { p_token: token, p_version: String(version), p_device: device })
   }
+  registerDevice(token, machine, os, version) {
+    return this._rpc('agent_register_device', { p_token: token, p_machine: machine, p_os: os, p_version: version })
+  }
   logout(token) {
     return this._rpc('agent_logout', { p_token: token })
   }

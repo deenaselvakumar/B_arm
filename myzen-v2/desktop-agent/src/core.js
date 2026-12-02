@@ -113,6 +113,19 @@ function createCore({ dir, settings, source, now = () => Date.now() }) {
     if (store.employee) syncSoon()
   })
 
+  function osLabel() {
+    const os = require('os')
+    const rel = os.release()
+    if (process.platform === 'win32') { const build = Number(rel.split('.')[2]) || 0; return `Windows ${build >= 22000 ? '11' : '10'} (build ${build})` }
+    return process.platform === 'darwin' ? `macOS (Darwin ${rel})` : `${os.type()} ${rel}`
+  }
+  // Tells the portal which PC this is (name, OS, agent version) so managers see it on User Detail > Devices. Best effort:
+  // an older database without the function just answers with an error that is ignored.
+  async function registerDevice() {
+    if (!live() || !store.session?.token || store.session.expired || !cloud.registerDevice) return
+    await cloud.registerDevice(store.session.token, settings.machine, osLabel(), require('../package.json').version).catch(() => {})
+  }
+
   async function refreshConfig() {
     if (!live() || !store.session?.token || store.session.expired) return { skipped: true }
     const { data, error } = await cloud.config(store.session.token)
@@ -124,6 +137,7 @@ function createCore({ dir, settings, source, now = () => Date.now() }) {
     store.session.config = data.config ?? store.session.config
     if (data.consent) store.session.consent = data.consent
     store.save()
+    registerDevice()
     return { ok: true }
   }
 
@@ -144,6 +158,7 @@ function createCore({ dir, settings, source, now = () => Date.now() }) {
           throw new RuleError(`Login failed: ${error.message}`, 502)
         }
         store.login({ token: data.token, employee: data.employee, rules: data.rules, config: data.config, consent: data.consent || { version: '1', accepted: false }, expired: false })
+        registerDevice()
         const h = await cloud.history(data.token, 30)
         if (!h.error) store.mergeRemote(h.data)
         syncSoon()
