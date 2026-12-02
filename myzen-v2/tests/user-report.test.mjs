@@ -52,7 +52,7 @@ test('scores: attendance, capacity, productivity and performance exactly as spec
   // online = productive + neutral + unproductive + idle (active + idle), whichever way the row was produced
   assert.equal(monthScores(ctxOf({ stats: [stat('2026-10-01', 600, 300, { active_minutes: 500, idle_minutes: 100 })] }), '2026-10').productivity, 50)
   const empty = monthScores(ctxOf(), '2026-10')
-  assert.deepEqual([empty.productivity, empty.capacity, empty.performance], [null, null, null], 'no data is null, not 0')
+  assert.deepEqual([empty.productivity, empty.capacity, empty.performance, empty.attendance], [null, null, null, null], 'no data is null, not 0')
 })
 
 test('score colours: green >= 75, amber 50-75, red < 50', () => {
@@ -159,7 +159,7 @@ test('team rank, percentile, trend, summary, hourly and last-active helpers', ()
   assert.ok(trend[0].performance > 90 && trend[0].capacity === 100)
   assert.ok(teamDayAverages(team, ['2026-10-05', '2026-10-07'])['2026-10-05'] > 0); assert.equal(teamDayAverages(team, ['2026-10-07'])['2026-10-07'], null)
   const rows = monthlySummary(team[0], ['2026-09', '2026-10'])
-  assert.deepEqual(rows.map((x) => x.month), ['2026-10', '2026-09'], 'newest first'); assert.equal(rows[1].performance, null)
+  assert.deepEqual(rows.map((x) => x.month), ['2026-10', '2026-09'], 'newest first'); assert.equal(rows[1].performance, null); assert.equal(rows[1].attendance, null, 'a month without any data is not 0% attendance')
   const hr = hourly([bucket('2026-10-06', '09:00', 80), bucket('2026-10-06', '09:05', 40), bucket('2026-10-06', '14:00', 100, 300, { keystrokes: 7, mouse_events: 3 })])
   assert.equal(hr.hours[9].keystrokes, 100); assert.equal(hr.hours[9].avgScore, 60); assert.equal(hr.hours[14].keystrokes, 7); assert.equal(hr.matrix[0].scores[9], 60)
   const la = lastActive(ctxOf({ emp: { ...ctxOf().emp, status: 'online' }, now: '2026-10-08T05:00:00Z' }), [bucket('2026-10-08', '10:25', 50, 50)])
@@ -167,4 +167,31 @@ test('team rank, percentile, trend, summary, hourly and last-active helpers', ()
   assert.equal(lastActive(ctxOf({ emp: { ...ctxOf().emp, status: 'offline' } }), [bucket('2026-10-08', '10:25', 50, 50)]).live, false)
   assert.equal(agoText(0), 'just now'); assert.equal(agoText(1), '1 minute ago'); assert.equal(agoText(75), '1 h 15 min ago'); assert.equal(agoText(3000), '2 days ago'); assert.equal(agoText(null), 'never')
   assert.equal(addDays('2026-10-31', 1), '2026-11-01')
+})
+
+import { validateEmployeeSettings } from '../lib/employeeSettings.ts'
+import { userReportRows } from '../lib/userExport.ts'
+
+test('per-employee settings validation: shapes, ranges, nulls reset to the org default, manager mapping is admin-only', () => {
+  const ok = (b, admin = false) => validateEmployeeSettings(b, admin)
+  assert.deepEqual(ok({ week_offs: [6, 0, 6], productivity_target: '80', shift_start: '10:00', screenshots_enabled: false, screenshot_interval_minutes: 5 }).value,
+    { week_offs: [0, 6], productivity_target: 80, shift_start: '10:00', screenshots_enabled: false, screenshot_interval_minutes: 5 })
+  assert.deepEqual(ok({ week_offs: null, shift_end: '', productivity_target: null, screenshots_enabled: null }).value, { week_offs: null, shift_end: null, productivity_target: null, screenshots_enabled: null })
+  for (const bad of [{ week_offs: [7] }, { week_offs: [0, 1, 2, 3, 4, 5, 6] }, { week_offs: 'sun' }, { shift_start: '9:00' }, { shift_end: '24:00' }, { productivity_target: 0 }, { productivity_target: 101 }, { productivity_target: 7.5 }, { screenshot_interval_minutes: 0 }, { screenshot_interval_minutes: 121 }, { screenshots_enabled: 'yes' }, {}, { is_admin: true }])
+    assert.equal(ok(bad).ok, false, JSON.stringify(bad))
+  assert.equal(ok({ manager_id: '5b1608bc-c8fc-4333-ac47-30cfc0c457f3' }).ok, false, 'non-admin')
+  assert.equal(ok({ manager_id: '5b1608bc-c8fc-4333-ac47-30cfc0c457f3' }, true).ok, true)
+  assert.equal(ok({ manager_id: 'x' }, true).ok, false)
+})
+
+test('user report export: scores, wellness and one row per day of the month', () => {
+  const c = ctxOf({ stats: [stat('2026-10-05', 540, 400)], punches: [punch('2026-10-05', '09:30', 'in'), punch('2026-10-05', '18:30', 'out')] })
+  const rows = userReportRows(c, '2026-10')
+  assert.deepEqual(rows[1], ['Employee', 'E']); assert.ok(rows.some((r) => r[0] === 'Productivity %' && r[1] === +((400 / 540) * 100).toFixed(1)))
+  const head = rows.findIndex((r) => r[0] === 'Date')
+  const days = rows.slice(head + 1)
+  assert.equal(days.length, 8, 'Oct 1 to today (Oct 8)')
+  const d5 = days.find((r) => r[0] === '2026-10-05')
+  assert.deepEqual([d5[2], d5[3], d5[4], d5[10]], ['present', '09:30', '18:30', 30], 'late by 30 minutes')
+  assert.equal(days.find((r) => r[0] === '2026-10-04')[1], 'weekoff'); assert.equal(days.find((r) => r[0] === '2026-10-06')[2], 'absent')
 })

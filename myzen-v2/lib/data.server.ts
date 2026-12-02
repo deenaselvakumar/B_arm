@@ -117,7 +117,7 @@ function demoSnapshot(manager: Manager, warning?: string): Snapshot {
   const own = <T extends { employee_id: string }>(rows: T[] = []) => rows.filter((r) => mine.has(r.employee_id))
   const today = d.dailyStats.reduce((m, r) => (r.stat_date > m ? r.stat_date : m), '0000-00-00')
   const sessionFrom = daysBefore(today, SESSION_DAYS)
-  const employees = d.employees.filter((e) => mine.has(e.id)).map((e) => ({ ...e, last_seen: e.status === 'offline' ? null : new Date().toISOString() }))
+  const employees = d.employees.filter((e) => mine.has(e.id)).map((e) => ({ ...e, last_seen: e.status === 'offline' ? null : `${today}T12:58:00+05:30` }))
   const sessions = own(d.sessions).filter((s) => istDate(new Date(s.start_time)) >= sessionFrom)
   return {
     mode: 'demo',

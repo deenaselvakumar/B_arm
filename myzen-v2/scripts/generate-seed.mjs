@@ -192,15 +192,34 @@ for (const t of team.filter((x) => !x.isManager && !x.noActivity)) {
   }
 }
 
-// manual time entries (made from the desktop "Log time" form)
+// manual time entries (made from the desktop "Log time" form), grouped by project in User Detail > Task Insights
 const manual = [
-  ['deena', 6, '15:00', '16:30', 1.5, 'Client discovery call (off-computer)', true],
-  ['chandru', 12, '17:00', '18:00', 1, 'Production support handover', true],
-  ['arun', 15, '10:00', '11:30', 1.5, 'Whiteboard session with product team', true],
-  ['priya', 27, '16:00', '17:00', 1, 'User interview recording review', false],
+  ['deena', 6, '15:00', '16:30', 1.5, 'Client discovery call (off-computer)', true, 'Atlas Portal'],
+  ['chandru', 12, '17:00', '18:00', 1, 'Production support handover', true, 'Support'],
+  ['arun', 15, '10:00', '11:30', 1.5, 'Whiteboard session with product team', true, 'Churn Model'],
+  ['priya', 27, '16:00', '17:00', 1, 'User interview recording review', false, 'Mobile App Redesign'],
 ]
-for (const [key, d, s, e, h, desc, ok] of manual)
-  timesheet.push({ id: uid(`${key}:ts:${d}`), employee_id: uid(key), entry_date: dateStr(d), start_time: s, end_time: e, hours: h, description: desc, entry_type: 'manual', approved: ok })
+const projectsOf = {
+  chandru: [['Atlas Portal', ['API rate limiting', 'Code review', 'Release checklist']], ['Support', ['Production incident triage', 'Customer escalation call']], ['Internal Tools', ['CI pipeline cleanup', 'Dependency upgrades']]],
+  deena: [['Atlas Portal', ['Dashboard widgets', 'Supabase RLS review', 'Sprint planning']], ['Website Revamp', ['Landing page build', 'Accessibility fixes']], ['Internal Tools', ['Desktop agent testing']]],
+  arun: [['Churn Model', ['Feature engineering', 'Model evaluation', 'Data labelling review']], ['Support', ['Notebook environment fixes']]],
+  priya: [['Mobile App Redesign', ['Wireframes', 'Design review', 'Prototype walkthrough']], ['Website Revamp', ['Brand assets', 'Illustration set']]],
+  vikram: [['Roadmap', ['Quarterly planning', 'Stakeholder sync']], ['Atlas Portal', ['Requirements workshop']]],
+  meera: [['Churn Model', ['Dashboard QA', 'Report automation']], ['Roadmap', ['Metrics definition']]],
+}
+const spans = [['10:00', '11:30', 1.5], ['11:30', '12:30', 1], ['14:30', '16:00', 1.5], ['16:00', '17:30', 1.5], ['15:00', '16:00', 1], ['16:30', '17:15', 0.75]]
+const timesheetRows = []
+for (const [key, list] of Object.entries(projectsOf)) {
+  for (let d = 1; d < TODAY; d++) {
+    if (dow(d) === 0 || rnd() < 0.55) continue
+    const [project, tasks] = list[Math.floor(rnd() * list.length)]
+    const [st, en, h] = spans[Math.floor(rnd() * spans.length)]
+    timesheetRows.push([key, d, st, en, h, tasks[Math.floor(rnd() * tasks.length)], rnd() < 0.85, project])
+  }
+}
+const isPresentDay = (key, d) => dailyStats.some((r) => r.employee_id === uid(key) && r.stat_date === dateStr(d))
+for (const [key, d, s, e, h, desc, ok, project] of [...manual, ...timesheetRows.filter(([k, d]) => isPresentDay(k, d))])
+  timesheet.push({ id: uid(`${key}:ts:${d}:${s}`), employee_id: uid(key), entry_date: dateStr(d), start_time: s, end_time: e, hours: h, description: desc, entry_type: 'manual', approved: ok, project })
 
 // holidays, leave, consent (demo)
 const holidays = [['2026-10-02', 'Gandhi Jayanti'], ['2026-10-20', 'Dussehra'], ['2026-11-09', 'Diwali']].map(([d, name]) => ({ id: uid(`holiday:${d}`), holiday_date: d, name, created_by: uid('manager') }))
@@ -210,7 +229,7 @@ const consents = ['chandru', 'deena', 'arun'].map((k) => ({ id: uid(`consent:${k
 
 // 5-minute buckets for the last BUCKET_DAYS demo days (older days keep the CSV-derived percentages). Their daily_stats
 // rows get the bucket-derived score, so the dashboard, user detail and reports all agree with the timeline.
-const BUCKET_DAYS = 3
+const BUCKET_DAYS = 14
 const buckets = []
 for (const row of dailyStats) {
   row.score_minutes = 0; row.bucket_minutes = 0; row.keystrokes = 0; row.mouse_events = 0
@@ -234,8 +253,23 @@ for (const t of team.filter((x) => !x.isManager && !x.noActivity)) {
   }
 }
 
+// devices (filled by the desktop agent in real life) and manager notes
+const machines = { chandru: ['BARM-CHANDRU-PC', 'Windows 11', '1.4.2', '10.0.4.21'], deena: ['BARM-DEENA-PC', 'Windows 11', '1.4.2', '10.0.4.22'], arun: ['BARM-ARUN-LT', 'Windows 10', '1.4.1', '10.0.4.35'],
+  priya: ['BARM-PRIYA-MBP', 'macOS 14', '1.4.2', '10.0.5.12'], vikram: ['BARM-VIKRAM-LT', 'Windows 10', '1.3.9', '10.0.4.48'], meera: ['BARM-MEERA-PC', 'Windows 11', '1.4.2', '10.0.4.51'] }
+const lastSync = { chandru: '2026-10-29T07:28:00Z', deena: '2026-10-29T07:29:00Z', arun: '2026-10-29T06:55:00Z', priya: '2026-10-29T07:27:00Z', vikram: '2026-10-28T12:40:00Z', meera: '2026-10-29T07:26:00Z' }
+const devices = Object.entries(machines).map(([k, [machine, os, agent_version, ip]]) => ({ id: uid(`device:${k}`), employee_id: uid(k), machine, os, agent_version, ip, first_seen: '2026-10-01T03:50:00Z', last_seen: lastSync[k] }))
+const noteDefs = [
+  ['chandru', 'manager', 'feedback', 'Great ownership on the rate-limiting work. Please keep PR descriptions short and link the ticket.', '2026-10-22T09:10:00Z'],
+  ['chandru', 'manager', 'note', 'Will move to the platform squad from November. Discuss on-call rotation in the next 1:1.', '2026-10-27T05:30:00Z'],
+  ['deena', 'manager', 'note', 'Working from the client site on 06 Oct, so the manual entry covers the call.', '2026-10-07T04:05:00Z'],
+  ['arun', 'manager', 'feedback', 'Evaluation write-ups are clear. Share the churn model results with product by Friday.', '2026-10-21T11:20:00Z'],
+  ['priya', 'manager', 'note', 'Casual leave on 15 Oct approved; handover to Meera for the brand assets.', '2026-10-13T08:00:00Z'],
+  ['vikram', 'manager2', 'feedback', 'Roadmap review went well. Reduce meeting-heavy days where possible.', '2026-10-24T10:45:00Z'],
+]
+const notes = noteDefs.map(([k, author, kind, body, created_at], i) => ({ id: uid(`note:${k}:${i}`), employee_id: uid(k), author_id: uid(author), author_name: team.find((t) => t.key === author).name, kind, body, created_at }))
+
 // ----------------------------------------------------------------- outputs
-writeFileSync(join(root, 'lib/demoData.json'), JSON.stringify({ employees, dailyStats, punches, breaks, timesheet, sessions, holidays, leaves, consents, buckets }))
+writeFileSync(join(root, 'lib/demoData.json'), JSON.stringify({ employees, dailyStats, punches, breaks, timesheet, sessions, holidays, leaves, consents, devices, notes }))
 
 const q = (v) => (v === null || v === undefined ? 'null' : typeof v === 'number' ? String(v) : typeof v === 'boolean' ? String(v) : `'${String(v).replace(/'/g, "''")}'`)
 const insert = (table, rows, conflict = 'on conflict (id) do nothing') => {
@@ -257,6 +291,8 @@ const sql = [
   insert('attendance_punches', punches),
   insert('breaks', breaks),
   insert('timesheet_entries', timesheet),
+  insert('devices', devices, 'on conflict (employee_id, machine) do nothing'),
+  insert('manager_notes', notes.map(({ author_name, ...r }) => r)),
   insert('daily_stats', dailyStats, 'on conflict (employee_id, stat_date) do nothing'),
   insert('activity_sessions', sessions),
   insert('activity_buckets', buckets.map((b) => ({ ...b, app_seconds: JSON.stringify(b.app_seconds) })), 'on conflict (employee_id, bucket_start) do nothing'),
@@ -278,4 +314,4 @@ for (const t of team.filter((x) => x.csv)) {
   console.log(`${t.name}: present ${ds.length} (csv ${s.present}) online ${(tot('online_minutes') / 60).toFixed(1)}h (csv ${(s.online / 60).toFixed(1)}h) ` +
     `productive ${(tot('productive_minutes') / 60).toFixed(1)}h (csv ${(s.productive / 60).toFixed(1)}h) productivity ${((tot('productive_minutes') / tot('online_minutes')) * 100).toFixed(2)}% (csv ${s.pct}%)`)
 }
-console.log(`rows: buckets ${buckets.length}, employees ${employees.length}, punches ${punches.length}, breaks ${breaks.length}, daily_stats ${dailyStats.length}, sessions ${sessions.length}, timesheet ${timesheet.length}`)
+console.log(`rows: buckets ${buckets.length}, devices ${devices.length}, notes ${notes.length}, employees ${employees.length}, punches ${punches.length}, breaks ${breaks.length}, daily_stats ${dailyStats.length}, sessions ${sessions.length}, timesheet ${timesheet.length}`)

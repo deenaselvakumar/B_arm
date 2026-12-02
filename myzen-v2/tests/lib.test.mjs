@@ -99,12 +99,14 @@ test('demo buckets: derived from sessions, aligned, bounded, deterministic and c
   assert.equal(a.find((b) => b.active_seconds === 0).score, 0)
 
   const demo = JSON.parse(readFileSync(new URL('../lib/demoData.json', import.meta.url), 'utf8'))
-  assert.ok(demo.buckets.length > 500)
+  const last14 = demo.sessions.filter((x) => x.start_time >= '2026-10-16T00:00:00+05:30')
+  const buckets = demo.employees.flatMap((e) => bucketsFromSessions(e.id, last14.filter((x) => x.employee_id === e.id)))
+  assert.ok(buckets.length > 500)
   const day = demo.dailyStats.filter((r) => r.bucket_minutes > 0)
   assert.ok(day.length >= 6)
   const ids = new Set(demo.employees.map((e) => e.id))
   for (const r of day) {
-    const mine = demo.buckets.filter((b) => b.employee_id === r.employee_id && new Date(b.bucket_start).toLocaleDateString('en-CA', { timeZone: 'Asia/Kolkata' }) === r.stat_date)
+    const mine = buckets.filter((b) => b.employee_id === r.employee_id && new Date(b.bucket_start).toLocaleDateString('en-CA', { timeZone: 'Asia/Kolkata' }) === r.stat_date)
     assert.ok(ids.has(r.employee_id))
     const sum = summarizeBuckets(mine)
     assert.ok(Math.abs(sum.pct - r.productivity_percentage) < 0.05, `${r.stat_date}: ${sum.pct} vs ${r.productivity_percentage}`)

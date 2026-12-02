@@ -2,14 +2,19 @@ import 'server-only'
 import demo from './demoData.json'
 import { serviceClient, supabaseConfigured } from './data.server'
 import type { Manager } from './auth.server'
-import type { BucketRow } from './scoring'
-import { summarizeBuckets } from './scoring'
+import { bucketsFromSessions, summarizeBuckets, type BucketRow, type SessionLike } from './scoring'
 
 export class BucketError extends Error {
   constructor(message: string, readonly status: number) { super(message) }
 }
 
-const MAX_DAYS = 14
+export const MAX_DAYS = 14
+// Demo mode has no activity_buckets table: derive them (deterministically) from the demo sessions of the window.
+export function demoBuckets(employeeId: string, startMs: number, endMs: number): BucketRow[] {
+  const d = demo as unknown as { sessions: Array<SessionLike & { employee_id: string }> }
+  const mine = d.sessions.filter((s) => s.employee_id === employeeId && Date.parse(s.end_time ?? s.start_time) >= startMs - 300000 && Date.parse(s.start_time) <= endMs)
+  return bucketsFromSessions(employeeId, mine)
+}
 const isDay = (v: string | null): v is string => !!v && /^\d{4}-\d{2}-\d{2}$/.test(v)
 
 // 5-minute buckets of ONE employee, for IST days [from, to] (at most 14 days). Only employees mapped to the manager.
@@ -23,9 +28,9 @@ export async function getBuckets(manager: Manager, employeeId: string | null, fr
   const end = new Date(`${last}T23:59:59.999+05:30`).getTime()
 
   if (!supabaseConfigured()) {
-    const d = demo as unknown as { employees: Array<{ id: string; manager_id: string | null }>; buckets?: BucketRow[] }
+    const d = demo as unknown as { employees: Array<{ id: string; manager_id: string | null }> }
     if (!d.employees.some((e) => e.id === employeeId && e.manager_id === manager.id)) throw new BucketError('Not one of your employees', 403)
-    const rows = (d.buckets ?? []).filter((b) => b.employee_id === employeeId && Date.parse(b.bucket_start) >= start && Date.parse(b.bucket_start) <= end)
+    const rows = demoBuckets(employeeId, start, end).filter((b) => b.employee_id === employeeId && Date.parse(b.bucket_start) >= start && Date.parse(b.bucket_start) <= end)
     return { mode: 'demo' as const, buckets: rows, summary: summarizeBuckets(rows) }
   }
 

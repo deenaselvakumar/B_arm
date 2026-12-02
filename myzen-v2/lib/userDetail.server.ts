@@ -3,7 +3,8 @@ import demo from './demoData.json'
 import { demoIsAdmin, serviceClient, supabaseConfigured } from './data.server'
 import { isAdmin } from './admin.server'
 import type { Manager } from './auth.server'
-import { bucketsFromSessions, type BucketRow, type SessionLike } from './scoring'
+import { type BucketRow } from './scoring'
+import { demoBuckets } from './buckets.server'
 import { addDays } from './userReport'
 
 export class DetailError extends Error {
@@ -15,11 +16,11 @@ export interface NoteRow { id: string; employee_id: string; author_id: string | 
 export interface ManagerOption { id: string; name: string; email: string }
 
 export const BUCKET_DAYS = 35
+export const DEMO_BUCKET_DAYS = 14 // the seed and the demo keep 14 days of buckets, like supabase/seed.sql
 const istDate = (d: Date) => d.toLocaleDateString('en-CA', { timeZone: 'Asia/Kolkata' })
 const demoData = demo as unknown as {
   employees: Array<{ id: string; name: string; email: string; manager_id: string | null; is_manager: boolean }>
   dailyStats: Array<{ stat_date: string }>
-  sessions: Array<SessionLike & { employee_id: string }>
   devices?: Array<DeviceRow & { employee_id: string }>
   notes?: Array<NoteRow>
 }
@@ -42,11 +43,10 @@ export async function getUserExtras(manager: Manager, employeeId: string | null)
 
   if (!supabaseConfigured()) {
     const today = demoToday()
-    const from = new Date(`${addDays(today, -(BUCKET_DAYS - 1))}T00:00:00+05:30`).getTime()
-    const sessions = demoData.sessions.filter((s) => s.employee_id === employeeId && Date.parse(s.start_time) >= from)
+    const from = new Date(`${addDays(today, -(DEMO_BUCKET_DAYS - 1))}T00:00:00+05:30`).getTime()
     return {
       mode: 'demo' as const, today, warnings,
-      buckets: bucketsFromSessions(employeeId, sessions),
+      buckets: demoBuckets(employeeId, from, Date.parse(`${today}T23:59:59.999+05:30`)),
       devices: (demoData.devices ?? []).filter((d) => d.employee_id === employeeId),
       notes: (demoData.notes ?? []).filter((n) => n.employee_id === employeeId),
       managers: demoData.employees.filter((e) => e.is_manager).map(({ id, name, email }) => ({ id, name, email })),

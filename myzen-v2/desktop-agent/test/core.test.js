@@ -116,3 +116,23 @@ test('regression: cloud client starts without a native WebSocket (Electron 27 / 
     if (saved) globalThis.WebSocket = saved
   }
 })
+
+test('device registration: sent after login and on config refresh with machine, OS and version; failures never block sign-in', async () => {
+  const { core } = makeCore({ settings: { supabaseUrl: 'http://x', supabaseAnonKey: 'k', machine: 'PC-42' } })
+  const calls = []
+  core.cloud.enabled = true
+  core.cloud.login = async () => ({ data: { token: 'tok', employee: { id: 'e1', name: 'E', email: 'e@x.in', department: 'Eng' }, rules: [], consent: { version: '1', accepted: true }, config: {} } })
+  core.cloud.history = async () => ({ data: {} })
+  core.cloud.acceptConsent = async () => ({ data: { ok: true } })
+  core.cloud.sync = async () => ({ data: { ok: true } })
+  core.cloud.config = async () => ({ data: { rules: [], config: {}, consent: { version: '1', accepted: true } } })
+  core.cloud.registerDevice = async (...a) => { calls.push(a); return { data: { ok: true } } }
+  await core.login('e@x.in', 'pw')
+  await core.refreshConfig()
+  assert.equal(calls.length, 2)
+  const [token, machine, os, version] = calls[0]
+  assert.equal(token, 'tok'); assert.equal(machine, 'PC-42'); assert.ok(os && !/undefined/.test(os)); assert.match(version, /^\d+\.\d+\.\d+/)
+  core.cloud.registerDevice = async () => { throw new Error('function does not exist (migration 004 not applied)') }
+  await core.login('e@x.in', 'pw')
+  assert.equal((await core.refreshConfig()).ok, true)
+})

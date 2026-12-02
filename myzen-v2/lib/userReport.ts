@@ -170,7 +170,8 @@ export function monthScores(ctx: ReportCtx, month: string, buckets: BucketRow[] 
   const onlineH = all.filter((d) => d < ctx.today).reduce((a, d) => { const s = stats.get(d); return a + (s?.present ? onlineMin(s) / 60 : 0) }, 0)
 
   const productivity = online > 0 ? (productive / online) * 100 : null
-  const attendance = denomDates.length ? Math.min(100, (presentDays / denomDates.length) * 100) : null
+  const hasData = all.some((d) => stats.has(d) || infos.has(d))
+  const attendance = hasData && denomDates.length ? Math.min(100, (presentDays / denomDates.length) * 100) : null
   const capacity = expected > 0 && (online > 0 || onlineH > 0) ? Math.min(100, (onlineH / expected) * 100) : null
   const parts = [capacity, productivity].filter((x): x is number => x != null)
   const performance = parts.length ? parts.reduce((a, b) => a + b, 0) / parts.length : null
