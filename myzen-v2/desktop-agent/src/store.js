@@ -3,6 +3,7 @@ const path = require('path')
 const { randomUUID } = require('crypto')
 const { EventEmitter } = require('events')
 const { bucketStart, emptyBucket } = require('./buckets')
+const { buildClock, workingTime } = require('./elapsed')
 
 class RuleError extends Error {
   constructor(message, code = 409) {
@@ -230,22 +231,16 @@ class Store extends EventEmitter {
     this.emit('change')
   }
 
-  // Exact milliseconds for one day, for the live counters. Working time excludes breaks.
-  dayTotals(day = this.dayOf(this.now())) {
-    const nowMs = this.now()
-    let punched = 0, inAt = null, inDay = null
-    for (const p of this.data.punches) {
-      if (p.type === 'in' && inAt === null) { inAt = p.time; inDay = this.dayOf(p.time) }
-      else if (p.type === 'out' && inAt !== null) {
-        if (inDay === day) punched += p.time - inAt
-        inAt = null
-      }
-    }
-    if (inAt !== null && inDay === day) punched += nowMs - inAt
-    const breakMs = this.data.breaks
-      .filter((b) => this.dayOf(b.start) === day)
-      .reduce((a, b) => a + ((b.end ?? nowMs) - b.start), 0)
-    return { workedMs: Math.max(0, punched - breakMs), breakMs }
+  // Persisted punches and breaks in the compact form the window needs to derive its counters from wall-clock time
+  // (see elapsed.js). The window recomputes from this on every render, so nothing lives only in memory.
+  clockData() {
+    return buildClock(this.data.punches, this.data.breaks, this.tz, this.now())
+  }
+
+  // Exact milliseconds worked / on break today (since 00:00 agent time), for the live counters.
+  dayTotals() {
+    const w = workingTime(this.clockData(), this.now())
+    return { workedMs: w.workedMs, breakMs: w.breakMs }
   }
 
   // Per-day attendance summary shown in the app's timesheet history.

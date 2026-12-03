@@ -61,6 +61,8 @@
   #detectBar { flex:none; margin:8px 12px 0; padding:8px 12px; border-radius:8px; background:#4a1d1d; color:#fecaca; font-size:12px; }
   #detectBar.warn { background:#46330c; color:#fde68a; }
   #idleBar { flex:none; margin:8px 12px 0; padding:10px 12px; border-radius:8px; background:#46330c; color:#fde68a; font-size:13px; display:flex; align-items:center; justify-content:space-between; gap:10px; }
+  #staleBar { flex:none; margin:8px 12px 0; padding:10px 12px; border-radius:8px; background:#46330c; color:#fde68a; font-size:13px; display:flex; align-items:center; justify-content:space-between; gap:10px; }
+  #staleBar button { background:var(--amber); color:#1c1c1e; border:0; border-radius:6px; padding:6px 10px; font:inherit; font-weight:600; cursor:pointer; white-space:nowrap; }
   #idleBar button { background:var(--amber); color:#1c1c1e; border:0; border-radius:6px; padding:6px 10px; font:inherit; font-weight:600; cursor:pointer; white-space:nowrap; }
   .toggle { background:#000; color:var(--ink); border:1px solid var(--line); border-radius:99px; padding:3px 12px; font:inherit; font-size:12px; cursor:pointer; } .toggle.on { background:var(--teal); color:#04201c; border-color:var(--teal); }
 </style>
@@ -76,6 +78,7 @@
 </header>
 <div id="msg"></div>
 <div id="detectBar" class="hidden"></div>
+<div id="staleBar" class="hidden"><span id="staleText"></span><button id="staleOut" type="button">Punch out and log time</button></div>
 <div id="idleBar" class="hidden"><span id="idleText">Are you still working?</span><button id="idleAck" type="button">Yes, I am working</button></div>
 
 <main id="login" class="hidden">
@@ -174,13 +177,18 @@
   </span>
 </footer>
 
+<!--ELAPSED-->
 <script>
 const $ = (id) => document.getElementById(id)
 const TZ = 'Asia/Kolkata'
 const VIEWS = ['login', 'consent', 'home', 'logtime', 'logs', 'settings', 'info']
 let st = null
 let view = 'home'
-let base = null
+// Persisted punches and breaks (from the agent, which keeps them on disk). The counters are recomputed from these and
+// the wall clock on every tick, so a reload or a sleeping laptop cannot reset them. The copy in localStorage only lets
+// the very first paint after a reload show the right time before the agent answers.
+let clock = null
+try { clock = JSON.parse(localStorage.getItem('myzen.clock') || 'null') } catch { clock = null }
 
 function esc(s) { const d = document.createElement('div'); d.textContent = s ?? ''; return d.innerHTML }
 const hms = (ms) => { const s = Math.max(0, Math.floor(ms / 1000)); return `${Math.floor(s / 3600)}h ${Math.floor((s % 3600) / 60)}m ${s % 60}s` }
@@ -212,13 +220,16 @@ function show(v) {
 }
 
 function tick() {
-  if (!st || !st.employee) return
-  const el = Date.now() - base.at
-  let w = base.workedMs, b = base.breakMs
-  if (st.tracking) w += el
-  else if (st.onBreak) b += el
-  $('timer').textContent = hms(w)
-  $('breakTotal').textContent = hms(b)
+  if (!clock || (st && !st.employee)) return
+  const w = Elapsed.workingTime(clock, Date.now())
+  $('timer').textContent = hms(w.workedMs)
+  $('breakTotal').textContent = hms(w.breakMs)
+  const stale = !!w.staleSince
+  $('staleBar').classList.toggle('hidden', !stale)
+  if (stale) {
+    const ago = Date.now() - w.staleSince
+    $('staleText').textContent = `You have been punched in since ${new Date(w.staleSince).toLocaleString('en-IN', { timeZone: TZ, weekday: 'short', hour: '2-digit', minute: '2-digit' })} (${hms(ago).replace(/ \d+s$/, '')} ago). The counter shows today's time since 00:00. Punch out, then log the time you actually worked.`
+  }
 }
 
 function render() {
@@ -228,6 +239,8 @@ function render() {
   if (!loggedIn) {
     $('loginHint').textContent = s.mode === 'demo' ? 'Demo mode: use deena.s@barm.in or chandru.p@barm.in with any password.' : ''
     $('rec').className = 'rec'; $('rec').title = 'Not recording'
+    clock = null; try { localStorage.removeItem('myzen.clock') } catch { /* ignore */ }
+    $('timer').textContent = hms(0); $('breakTotal').textContent = hms(0); $('staleBar').classList.add('hidden')
     if (view !== 'login') show('login')
     return
   }
@@ -240,7 +253,8 @@ function render() {
   else bar.className = 'hidden'
   $('idleBar').classList.toggle('hidden', !s.idle?.prompt)
   if (s.idle?.prompt) $('idleText').textContent = `Are you still working? No keyboard or mouse activity since ${t(s.idle.since)}. This time is counted as idle.`
-  base = { workedMs: s.totals.workedMs, breakMs: s.totals.breakMs, at: Date.now() }
+  clock = s.clock
+  try { localStorage.setItem('myzen.clock', JSON.stringify(clock)) } catch { /* private mode: the agent copy is enough */ }
   const label = !s.punchedIn ? 'Punched out: nothing is recorded' : s.onBreak ? 'On break: not recording' : 'Recording: app and idle time'
   $('rec').className = `rec ${s.tracking ? 'on' : s.onBreak ? 'pause' : ''}`
   $('rec').title = label
@@ -251,7 +265,7 @@ function render() {
   $('breakLabel').textContent = s.onBreak ? 'End break' : 'Start break'
   $('breakBtn').disabled = !s.punchedIn
   $('logCount').textContent = s.logCount
-  $('pct').textContent = `${s.stats?.pct || 0}%`
+  $('pct').textContent = s.stats?.pct == null ? 'No data' : `${s.stats.pct}%`
   const sh = s.screenshots || {}
   $('shotCount').textContent = sh.enabled ? sh.todayCount : 'off'
   $('shotLabel').textContent = sh.enabled ? `Screenshots / ${sh.intervalMinutes}m` : 'Screenshots'
@@ -260,8 +274,7 @@ function render() {
   $('footShots').classList.toggle('hidden', !sh.enabled)
   badge('pendBadge', s.mode === 'supabase' ? s.pending : 0)
   $('syncBtn').title = s.mode !== 'supabase' ? 'Demo mode: nothing to sync' : s.sync?.error ? `Sync now. ${s.sync.error}` : s.pending ? `Sync now (${s.pending} waiting)` : 'All synced'
-  if (s.stale) flash('You are still punched in from an earlier day. Punch out, then log the time you actually worked.', 'warn')
-  else if (s.sync?.expired) flash('Your session expired. Sign out and log in again to keep syncing.', 'warn')
+  if (s.sync?.expired) flash('Your session expired. Sign out and log in again to keep syncing.', 'warn')
   if (view === 'settings') renderSettings()
   tick()
 }
@@ -340,6 +353,7 @@ $('logBtn').addEventListener('click', () => show('logtime'))
 $('logsChip').addEventListener('click', () => show('logs'))
 $('footLogs').addEventListener('click', () => show('logs'))
 $('footShots').addEventListener('click', () => show('settings'))
+$('staleOut').addEventListener('click', async () => { await act(() => api('/api/punch', { type: 'out' }), 'Punched out. Log the time you actually worked.'); show('logtime') })
 $('idleAck').addEventListener('click', () => act(() => api('/api/idle/ack', {})))
 $('consentAccept').addEventListener('click', () => act(() => api('/api/consent/accept', {}), 'Thank you. Your consent was recorded.'))
 $('consentDecline').addEventListener('click', async () => { await api('/api/logout', { force: true }).catch((x) => flash(x.message)); show('home'); await refresh() })
@@ -361,6 +375,7 @@ $('logForm').addEventListener('submit', (e) => {
 })
 
 $('lDate').value = new Date().toLocaleDateString('en-CA', { timeZone: TZ })
+tick()
 refresh().then(() => show(VIEWS.includes(location.hash.slice(1)) ? location.hash.slice(1) : 'home'))
 setInterval(refresh, 5000)
 setInterval(tick, 1000)

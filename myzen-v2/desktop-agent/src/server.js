@@ -20,7 +20,10 @@ function createServer(core) {
     next()
   })
 
+  // The counter logic (elapsed.js) is inlined into the page: the CSP only allows inline scripts, and the window must not
+  // depend on a second request to show a correct time right after a reload.
   const html = () => fs.readFileSync(path.join(__dirname, 'ui', 'index.html'), 'utf8')
+    .replace('<!--ELAPSED-->', () => `<script>${fs.readFileSync(path.join(__dirname, 'elapsed.js'), 'utf8')}</script>`)
   const page = (_req, res) => {
     res.setHeader('Content-Security-Policy', "default-src 'self'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; connect-src 'self'")
     res.type('html').send(html())
