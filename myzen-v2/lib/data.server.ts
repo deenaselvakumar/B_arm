@@ -4,6 +4,7 @@ import demo from './demoData.json'
 import type { Snapshot, EmployeeRow, Presence, SessionRow, SnapshotConfig } from './types'
 import type { Manager } from './auth.server'
 import { parseWeekdays } from './settings'
+import { DEFAULT_SCORE_CONFIG, scoreConfigFrom } from './scoring'
 
 const ONLINE_WINDOW_MS = 3 * 60 * 1000
 const HISTORY_DAYS = 62
@@ -75,6 +76,7 @@ export const DEFAULT_CONFIG: SnapshotConfig = {
   screenshotsEnabled: false, idleThresholdSeconds: 300, shiftStart: '09:00', shiftEnd: '18:00', graceMinutes: 10, policyVersion: '1',
   screenshotIntervalMinutes: 10, weekOffs: [0], saturdayHours: 7, leaveExcluded: true, productivityTarget: 75,
   wellness: { overworkPct: 110, overtimeDays: 3, overtimeHours: 2, underPct: 60, weekendDays: 3 },
+  scoring: DEFAULT_SCORE_CONFIG,
 }
 
 export function configFrom(c: Record<string, string>): SnapshotConfig {
@@ -99,6 +101,7 @@ export function configFrom(c: Record<string, string>): SnapshotConfig {
       underPct: num(c.wellness_under_pct, DEFAULT_CONFIG.wellness.underPct),
       weekendDays: num(c.wellness_weekend_days, DEFAULT_CONFIG.wellness.weekendDays),
     },
+    scoring: scoreConfigFrom(c),
   }
 }
 
@@ -197,6 +200,6 @@ export async function getSnapshot(manager: Manager): Promise<Snapshot> {
     }
   } catch (e) {
     const msg = e instanceof Error ? e.message : String(e)
-    return demoSnapshot(manager, `Supabase is configured but could not be read (${msg}). Showing demo data instead. Have you applied the migrations up to supabase/migrations/004_user_detail.sql (or schema.sql)?`)
+    return demoSnapshot(manager, `Supabase is configured but could not be read (${msg}). Showing demo data instead. Have you applied the migrations up to supabase/migrations/006_scroll_scoring.sql (or schema.sql)?`)
   }
 }

@@ -3,9 +3,9 @@
 import { useMemo, useState } from 'react'
 import { Cell, Pie, PieChart, ResponsiveContainer, Tooltip } from 'recharts'
 import { LEVEL_LABEL, agoText, alerts, dayInfos, lastActive, onTimeStreak, statByDate, type Insight, type Level, type ReportCtx } from '@/lib/userReport'
-import type { BucketRow } from '@/lib/scoring'
+import { bucketHoursOf, hasBuckets, prodPctOrNull, type BucketRow } from '@/lib/scoring'
 import type { Category } from '@/lib/types'
-import { Card, InfoTip, Segmented, hoursText, pctText, stampIST } from './ui'
+import { Card, InfoTip, Segmented, basedOnText, hoursText, scoreText, stampIST } from './ui'
 
 const DOT: Record<Insight['tone'], string> = { good: 'bg-green-500', warn: 'bg-amber-500', bad: 'bg-red-500', info: 'bg-indigo-500' }
 const onlineOf = (s: { active_minutes: number; idle_minutes: number; online_minutes: number }) => (s.active_minutes + s.idle_minutes) || s.online_minutes
@@ -30,7 +30,7 @@ export function HighlightsCard({ items, range }: { items: Insight[]; range: stri
 
 export function AlertsCard({ ctx, buckets }: { ctx: ReportCtx; buckets: BucketRow[] }) {
   const items = useMemo(() => alerts(ctx, buckets), [ctx, buckets])
-  return <Card testId="alerts" title={<span className="flex items-center gap-2">Alerts<InfoTip label="Alerts">Late today, idle for more than 30 minutes while punched in, low-productivity days (below 50% over 2h+ online) and missing punch-outs from the last 7 days.</InfoTip></span>}><InsightList items={items} empty="No alerts. All good." /></Card>
+  return <Card testId="alerts" title={<span className="flex items-center gap-2">Alerts<InfoTip label="Alerts">Late today, idle for more than 30 minutes while punched in, low-productivity days (average 5-minute score below 50% over 2h+ of tracked data) and missing punch-outs from the last 7 days.</InfoTip></span>}><InsightList items={items} empty="No alerts. All good." /></Card>
 }
 
 export function TodaySummary({ ctx, buckets, latestEnd, onReport }: { ctx: ReportCtx; buckets: BucketRow[]; latestEnd: string | null; onReport: () => void }) {
@@ -38,6 +38,8 @@ export function TodaySummary({ ctx, buckets, latestEnd, onReport }: { ctx: Repor
   const stat = statByDate(ctx).get(ctx.today)
   const info = infos.get(ctx.today)
   const online = stat ? onlineOf(stat) : 0
+  const todayScore = stat && hasBuckets(stat) ? prodPctOrNull([stat]) : null
+  const todayHours = stat ? bucketHoursOf([stat]) : 0
   const unprod = stat?.unproductive_minutes ?? 0
   const idle = stat?.idle_minutes ?? 0
   const prod = stat?.productive_minutes ?? 0
@@ -50,6 +52,10 @@ export function TodaySummary({ ctx, buckets, latestEnd, onReport }: { ctx: Repor
     <Card testId="today-summary" title="Today's Summary" actions={<button type="button" onClick={onReport} className="text-sm text-indigo-600 hover:underline">View Full Report</button>}>
       <dl className="grid grid-cols-2 gap-3 text-sm">
         <div><dt className="text-xs text-gray-500">Work time today</dt><dd className="font-semibold text-gray-900" data-testid="work-today">{info ? hoursText(info.workedMin) : '0h 00m'}</dd></div>
+        <div className="col-span-2" data-testid="today-productivity">
+          <dt className="text-xs text-gray-500 flex items-center gap-1">Productivity today<InfoTip label="Productivity today">Productivity % = average of 5-minute scores. Each 5-min score = app category x activity (keys typed + mouse events + scroll notches). Idle 5-min blocks score 0.</InfoTip></dt>
+          <dd className="font-semibold text-gray-900"><span data-testid="today-productivity-value">{scoreText(todayScore, 1)}</span> <span className="text-xs font-normal text-gray-500" data-testid="today-productivity-basis">{basedOnText(todayHours)}</span></dd>
+        </div>
         <div><dt className="text-xs text-gray-500">On-time streak</dt><dd className="font-semibold text-gray-900" data-testid="streak">{streak} day{streak === 1 ? '' : 's'}</dd></div>
         <div><dt className="text-xs text-gray-500">Last active</dt><dd className="text-gray-900">{agoText(la.minutesAgo)}</dd></div>
         <div><dt className="text-xs text-gray-500">Last logout</dt><dd className="text-gray-900">{lastOut ? stampIST(lastOut.punch_time) : 'None yet'}</dd></div>
@@ -61,7 +67,8 @@ export function TodaySummary({ ctx, buckets, latestEnd, onReport }: { ctx: Repor
           <span style={{ width: `${share(unprod)}%`, background: '#dc2626' }} />
           <span style={{ width: `${share(idle)}%`, background: '#f59e0b' }} />
         </div>
-        <ul className="flex flex-wrap gap-x-4 gap-y-1 mt-2 text-xs text-gray-600">
+        <p className="text-[11px] text-gray-500 mt-1">Time by app category</p>
+        <ul className="flex flex-wrap gap-x-4 gap-y-1 mt-1 text-xs text-gray-600">
           <li><span className="inline-block w-2 h-2 rounded-full bg-green-600 mr-1" />Productive {share(prod).toFixed(0)}%</li>
           <li><span className="inline-block w-2 h-2 rounded-full bg-amber-500 mr-1" />Idle {share(idle).toFixed(0)}%</li>
           <li><span className="inline-block w-2 h-2 rounded-full bg-red-600 mr-1" />Unproductive {share(unprod).toFixed(0)}%</li>
@@ -81,9 +88,11 @@ export function ProductivityDonut({ ctx, month }: { ctx: ReportCtx; month: strin
   }, { prod: 0, unprod: 0, idle: 0, online: 0 })
   const neutral = Math.max(0, t.online - t.prod - t.unprod - t.idle)
   const data = [{ name: 'Productive', value: t.prod, color: '#16a34a' }, { name: 'Neutral', value: neutral, color: '#9ca3af' }, { name: 'Unproductive', value: t.unprod, color: '#dc2626' }, { name: 'Idle', value: t.idle, color: '#f59e0b' }].filter((d) => d.value > 0)
-  const productivity = t.online > 0 ? (t.prod / t.online) * 100 : null
+  const monthStats = ctx.stats.filter((s) => s.stat_date.startsWith(month) && hasBuckets(s))
+  const productivity = prodPctOrNull(monthStats)
+  const hours = bucketHoursOf(monthStats)
   return (
-    <Card testId="productivity-donut" title={<span className="flex items-center gap-2">Productivity Analysis<InfoTip label="Productivity Analysis">Productivity % = productive ÷ (productive + neutral + unproductive + idle) for the month.</InfoTip></span>}>
+    <Card testId="productivity-donut" title={<span className="flex items-center gap-2">Productivity Analysis<InfoTip label="Productivity Analysis">Productivity % = average of 5-minute scores. Each 5-min score = app category x activity (keys typed + mouse events + scroll notches). Idle 5-min blocks score 0. The ring splits tracked time by app category.</InfoTip></span>}>
       {t.online === 0 ? <p className="text-sm text-gray-500 py-8 text-center">No tracked time this month.</p> : (
         <div className="flex flex-wrap items-center gap-6">
           <div className="relative w-44 h-44">
@@ -92,8 +101,8 @@ export function ProductivityDonut({ ctx, month }: { ctx: ReportCtx; month: strin
                 <Tooltip formatter={(v: number, n: string) => [hoursText(v), n]} /></PieChart>
             </ResponsiveContainer>
             <div className="absolute inset-0 flex flex-col items-center justify-center pointer-events-none">
-              <span className="text-2xl font-bold text-gray-900" data-testid="donut-value">{pctText(productivity)}</span>
-              <span className="text-xs text-gray-500">productive</span>
+              <span className={`${productivity == null ? 'text-base' : 'text-2xl'} font-bold text-gray-900`} data-testid="donut-value">{scoreText(productivity)}</span>
+              <span className="text-xs text-gray-500" data-testid="donut-basis">{productivity == null ? 'avg 5-min score' : basedOnText(hours).replace('Based on ', '')}</span>
             </div>
           </div>
           <ul className="text-sm space-y-1">

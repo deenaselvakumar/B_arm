@@ -3,7 +3,7 @@
 import { Users, TrendingUp, Clock, Activity, Coffee, AlarmClock } from 'lucide-react'
 import { PieChart, Pie, Cell, ResponsiveContainer, BarChart, Bar, XAxis, YAxis, Tooltip, LineChart, Line, CartesianGrid } from 'recharts'
 import { Loading, useSnapshot } from '@/components/SnapshotProvider'
-import { appUsage, attendanceCells, fmtMin, istDay, monthLabel, monthTotals, pct, prodPctOf, productivityTrend, staff, todayCard, addDays } from '@/lib/derive'
+import { appUsage, attendanceCells, fmtMin, istDay, monthLabel, monthTotals, pct, pctOrNoData, prodPctOrNull, productivityTrend, staff, todayCard, addDays } from '@/lib/derive'
 
 export default function DashboardPage() {
   const { snap } = useSnapshot()
@@ -19,7 +19,7 @@ export default function DashboardPage() {
   ]).size
   const sum = (k: 'online_minutes' | 'active_minutes' | 'productive_minutes' | 'unproductive_minutes' | 'idle_minutes') =>
     todayStats.reduce((a, r) => a + r[k], 0)
-  const avgProductivity = prodPctOf(todayStats)
+  const avgProductivity = prodPctOrNull(todayStats)
 
   const productive = sum('productive_minutes')
   const unproductive = sum('unproductive_minutes')
@@ -48,7 +48,7 @@ export default function DashboardPage() {
 
   const stats = [
     { title: 'Online Now', value: online, subtitle: `of ${people.length} employees`, icon: Users, color: 'bg-green-500' },
-    { title: 'Avg Productivity (today)', value: pct(avgProductivity), subtitle: '5-min bucket score, time-weighted', icon: TrendingUp, color: 'bg-blue-500' },
+    { title: 'Avg Productivity (today)', value: pctOrNoData(avgProductivity), subtitle: 'average of 5-minute scores (app x keys + mouse + scroll)', icon: TrendingUp, color: 'bg-blue-500' },
     { title: 'Present Today', value: presentToday, subtitle: `of ${people.length} employees`, icon: Activity, color: 'bg-purple-500' },
     { title: 'Active Time (today)', value: fmtMin(sum('active_minutes')), subtitle: 'all employees combined', icon: Clock, color: 'bg-orange-500' },
   ]
@@ -80,7 +80,7 @@ export default function DashboardPage() {
       <div className="bg-white rounded-xl shadow-sm border border-gray-200 p-6" data-testid="today-card">
         <div className="flex flex-wrap items-center justify-between gap-2 mb-4">
           <h2 className="text-lg font-semibold text-gray-900">Today at a glance</h2>
-          <span className="text-sm text-gray-500">Team productivity <b className="text-blue-600">{pct(card.productivity)}</b> · idle {fmtMin(card.idleMin)}</span>
+          <span className="text-sm text-gray-500">Team productivity <b className="text-blue-600">{pctOrNoData(card.productivity)}</b> · idle {fmtMin(card.idleMin)}</span>
         </div>
         <div className="grid md:grid-cols-3 gap-4">
           {[
@@ -191,8 +191,8 @@ export default function DashboardPage() {
                     <td className="py-3 px-4 text-gray-700">{t ? fmtMin(t.online_minutes) : '-'}</td>
                     <td className="py-3 px-4">
                       <div className="flex items-center space-x-2">
-                        <div className="flex-1 bg-gray-200 rounded-full h-2 max-w-[100px]"><div className="bg-blue-500 h-2 rounded-full" style={{ width: `${m.productivity}%` }} /></div>
-                        <span className="text-sm font-medium text-gray-700">{pct(m.productivity)}</span>
+                        <div className="flex-1 bg-gray-200 rounded-full h-2 max-w-[100px]"><div className="bg-blue-500 h-2 rounded-full" style={{ width: `${m.productivity ?? 0}%` }} /></div>
+                        <span className="text-sm font-medium text-gray-700" title={m.bucketHours > 0 ? `Average of 5-minute scores over ${m.bucketHours.toFixed(1)} h of data` : 'No 5-minute data this month'}>{pctOrNoData(m.productivity)}</span>
                       </div>
                     </td>
                     <td className="py-3 px-4 text-gray-700">{m.days}</td>

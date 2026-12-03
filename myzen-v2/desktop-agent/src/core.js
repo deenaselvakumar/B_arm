@@ -4,7 +4,7 @@ const { Cloud } = require('./cloud')
 const { ScreenshotManager } = require('./screenshots')
 const { DEMO_ACCOUNTS } = require('./demoAccounts')
 const { CONSENT_TEXT } = require('./consent')
-const { toPayload } = require('./buckets')
+const { toPayload, scoringFromConfig } = require('./buckets')
 
 const iso = (ms) => (ms ? new Date(ms).toISOString() : null)
 
@@ -27,6 +27,7 @@ function createCore({ dir, settings, source, now = () => Date.now() }) {
   const monitor = new ActivityMonitor({
     store, source, now, checkIntervalMs: settings.checkIntervalSeconds * 1000,
     getRules: () => store.session?.rules ?? [],
+    getScoring: () => scoringFromConfig(live() ? store.session?.config : null),
     getIdleThreshold: () => (live() && Number(store.session?.config?.idle_threshold_seconds)) || settings.idleThresholdSeconds,
   })
   const screenshots = new ScreenshotManager({
@@ -58,7 +59,7 @@ function createCore({ dir, settings, source, now = () => Date.now() }) {
         const p = store.pending()
         // Batches stay under the server caps (agent_sync accepts 1000 sessions / 200 of everything else per call).
         const batch = { punches: p.punches.slice(0, 200), breaks: p.breaks.slice(0, 200), timesheet: p.timesheet.slice(0, 200), sessions: p.sessions.slice(0, 500), screenshots: p.screenshots.slice(0, 100),
-          buckets: p.buckets.slice(0, 250).map((b) => ({ start: b.start, version: b.version, payload: toPayload(b) })) }
+          buckets: p.buckets.slice(0, 250).map((b) => ({ start: b.start, version: b.version, payload: toPayload(b, scoringFromConfig(store.session?.config)) })) }
         const payload = {
           status: statusOverride || statusNow(),
           machine: settings.machine,
@@ -234,6 +235,7 @@ function createCore({ dir, settings, source, now = () => Date.now() }) {
         tracking: store.isTracking(),
         stats: store.employee ? monitor.getStats() : null,
         totals: store.employee ? store.dayTotals() : { workedMs: 0, breakMs: 0 },
+        clock: store.employee ? store.clockData() : null,
         logCount: store.employee ? monitor.getLogs().count : 0,
         current: store.isTracking() ? monitor.currentActivity() : null,
         pending: pendingTotal(),

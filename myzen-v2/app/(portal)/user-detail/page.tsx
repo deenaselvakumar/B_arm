@@ -65,7 +65,7 @@ export default function UserDetailPage() {
   const month = monthOf(ctx.today)
   const latest = snap.latest.find((s) => s.employee_id === ctx.emp.id)
   const summaryMail = () => {
-    const sc = monthScores(ctx, month, buckets)
+    const sc = monthScores(ctx, month)
     const w = wellness(ctx)
     const f = (v: number | null) => (v == null ? 'n/a' : `${v.toFixed(0)}%`)
     const body = [`Hi ${ctx.emp.name.split(' ')[0]},`, '', `Your summary for ${month}:`, `- Productivity: ${f(sc.productivity)}`, `- Attendance: ${f(sc.attendance)}`, `- Performance: ${f(sc.performance)}`, `- Wellness: ${w.status}`, '', `Regards,`, snap.manager.name].join('\n')

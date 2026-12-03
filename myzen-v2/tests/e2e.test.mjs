@@ -411,7 +411,7 @@ test('buckets: the agent syncs 5-minute buckets, the portal serves them to the m
   const { core, source } = makeCore({ now: clock, settings: { supabaseUrl: shim.url, supabaseAnonKey: ANON_KEY, portalUrl: PORTAL } })
   await core.login('priya.s@barm.in', 'myzen123')
   assert.ok(core.store.session.rules.some((r) => r.type === 'title' && /youtube/i.test(r.pattern)), 'title rules from migration 003 reach the agent')
-  source.getInput = () => ({ keys: 30, clicks: 5, scroll: 0, moveSecs: 3 })
+  source.getInput = () => ({ keys: 30, clicks: 5, scroll: 4, moveSecs: 3 })
   core.punch('in')
   await core.monitor.tick()
   source.win = { app: 'Visual Studio Code', exe: 'Code.exe', title: 'app.ts' }
@@ -426,11 +426,12 @@ test('buckets: the agent syncs 5-minute buckets, the portal serves them to the m
   assert.equal(core.pendingCount?.() ?? 0, 0)
 
   const emp = (await sql(`select id from employees where email = 'priya.s@barm.in'`))[0].id
-  const b = (await sql(`select count(*)::int n, sum(keystrokes)::int keys, sum(mouse_events)::int mouse, sum(productive_seconds)::int prod, sum(unproductive_seconds)::int unprod, sum(active_seconds)::int active from activity_buckets where employee_id = '${emp}' and bucket_start > now() - interval '2 days'`))[0]
+  const b = (await sql(`select count(*)::int n, sum(keystrokes)::int keys, sum(mouse_events)::int mouse, sum(scroll_count)::int scroll, sum(productive_seconds)::int prod, sum(unproductive_seconds)::int unprod, sum(active_seconds)::int active from activity_buckets where employee_id = '${emp}' and bucket_start > now() - interval '2 days'`))[0]
   assert.ok(b.n >= 4 && b.n <= 6, `buckets ${b.n}`)
   assert.ok(Math.abs(b.prod - 600) <= 15, `productive seconds ${b.prod}`)
   assert.ok(Math.abs(b.unprod - 600) <= 15, `unproductive seconds ${b.unprod} (Explorer by process name, Chrome by YouTube title)`)
   assert.ok(b.keys > 3000 && b.mouse > 500, 'counts, not content')
+  assert.ok(b.scroll > 300 && b.scroll < b.keys, `scroll notches are stored separately from mouse events: ${b.scroll}`)
   const cols = (await sql(`select column_name from information_schema.columns where table_name = 'activity_buckets'`)).map((x) => x.column_name)
   assert.ok(!cols.some((c) => /title|key_?code|content/i.test(c)), `no column could hold window titles or key contents: ${cols}`)
   const todayIst = new Date().toLocaleDateString('en-CA', { timeZone: 'Asia/Kolkata' })
@@ -438,6 +439,7 @@ test('buckets: the agent syncs 5-minute buckets, the portal serves them to the m
   assert.ok(Math.abs(Number(day.bucket_minutes) - 20) < 1.5, `bucket minutes ${day.bucket_minutes}`)
   assert.ok(Math.abs(Number(day.productivity_percentage) - 50) < 3, `day productivity ${day.productivity_percentage} (10 of 20 minutes productive, full activity)`)
   assert.equal(Math.round(Number(day.score_minutes) / Number(day.bucket_minutes) * 100), Math.round(Number(day.productivity_percentage)))
+  assert.equal(Number(day.scroll_count), b.scroll, 'daily_stats rolls up the scroll notches')
 
   const m1 = (await portalLogin('manager@barm.in', 'myzen123')).cookie
   const m2 = (await portalLogin('manager2@barm.in', 'myzen123')).cookie
@@ -449,8 +451,13 @@ test('buckets: the agent syncs 5-minute buckets, the portal serves them to the m
   assert.ok(Math.abs(api.summary.pct - Number(day.productivity_percentage)) < 0.5, 'timeline summary equals the stored daily %')
   assert.ok(api.buckets.every((x) => x.employee_id === emp && typeof x.score === 'number' && x.app_seconds))
   assert.ok(api.buckets.some((x) => x.app_seconds['Windows Explorer'] > 0))
+  assert.ok(api.buckets.every((x) => typeof x.scroll_count === 'number'), 'per bucket')
+  assert.equal(api.summary.scrollNotches, b.scroll)
+  assert.ok(api.summary.hasData === true, 'the API returns scroll notches per bucket and hours of data')
+  assert.ok(api.summary.hours > 0.3 && api.summary.hours < 0.4)
   const snap = await (await get('/api/snapshot', m1)).json()
-  assert.ok(snap.dailyStats.some((s) => s.employee_id === emp && s.stat_date === todayIst && Number(s.bucket_minutes) > 15 && s.keystrokes > 0), 'snapshot carries the bucket-derived daily stats')
+  assert.ok(snap.dailyStats.some((s) => s.employee_id === emp && s.stat_date === todayIst && Number(s.bucket_minutes) > 15 && s.keystrokes > 0 && s.scroll_count > 0), 'snapshot carries the bucket-derived daily stats')
+  assert.deepEqual(snap.config.scoring, { weights: { productive: 1, neutral: 0.5, unproductive: 0 }, fullEventsPerMin: 15 }, 'scoring settings reach the portal')
 
   assert.equal((await get(`/api/buckets?employee=${emp}&from=${todayIst}`, m2)).status, 403, 'a manager the employee is not mapped to')
   assert.equal((await get(`/api/buckets?employee=${emp}&from=${todayIst}`)).status, 401)

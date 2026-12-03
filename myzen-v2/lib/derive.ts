@@ -1,8 +1,8 @@
 import type { Category, EmployeeRow, Snapshot } from './types'
 import { dayFlags, shiftFor, type DayFlags, type Shift } from './shift'
-import { prodPctOf, statNum, statDen } from './scoring'
+import { bucketHoursOf, prodPctOf, prodPctOrNull, statNum, statDen } from './scoring'
 
-export { statNum, statDen, prodPctOf }
+export { statNum, statDen, prodPctOf, prodPctOrNull, bucketHoursOf }
 
 const IST = 'Asia/Kolkata'
 
@@ -12,6 +12,8 @@ export const istTime = (iso: string | Date) =>
 export const fmtMin = (m: number) => `${Math.floor(m / 60)}h ${String(Math.round(m % 60)).padStart(2, '0')}m`
 export const fmtHM = (m: number) => `${String(Math.floor(m / 60)).padStart(2, '0')}h ${String(Math.round(m % 60)).padStart(2, '0')}m`
 export const pct = (n: number) => `${n.toFixed(1)}%`
+/** Percentage, or "No data" when no 5-minute buckets exist for the period. */
+export const pctOrNoData = (n: number | null) => (n == null ? 'No data' : pct(n))
 
 export const staff = (s: Snapshot): EmployeeRow[] => s.employees.filter((e) => !e.is_manager)
 export const initials = (name: string) => name.split(' ').map((n) => n[0]).slice(0, 2).join('')
@@ -39,9 +41,12 @@ export function monthTotals(s: Snapshot, empId: string) {
     unproductive: sum('unproductive_minutes'),
     idle: sum('idle_minutes'),
     breaks: sum('total_breaks_minutes'),
-    productivity: prodPctOf(rows),
+    /** Average of the 5-minute scores; null when the month has no buckets. */
+    productivity: prodPctOrNull(rows),
+    bucketHours: bucketHoursOf(rows),
     keystrokes: rows.reduce((a, r) => a + (r.keystrokes ?? 0), 0),
     mouseEvents: rows.reduce((a, r) => a + (r.mouse_events ?? 0), 0),
+    scrollNotches: rows.reduce((a, r) => a + (r.scroll_count ?? 0), 0),
   }
 }
 
@@ -136,7 +141,7 @@ export function productivityTrend(s: Snapshot, maxDays = 14) {
   const byDate = new Map<string, { p: number; o: number }>()
   const ids = new Set(staff(s).map((e) => e.id))
   for (const r of s.dailyStats) {
-    if (!ids.has(r.employee_id) || !r.present || r.online_minutes <= 0) continue
+    if (!ids.has(r.employee_id) || !r.present || statDen(r) <= 0) continue
     const cur = byDate.get(r.stat_date) ?? { p: 0, o: 0 }
     cur.p += statNum(r)
     cur.o += statDen(r)
@@ -222,7 +227,8 @@ export function todayCard(s: Snapshot) {
   for (const a of appUsage(s, null, s.today)) apps.set(a.app, (apps.get(a.app) ?? 0) + a.minutes)
   return {
     online: by('online'), onBreak: by('away'), offline: by('offline'),
-    productivity: prodPctOf(stats),
+    productivity: prodPctOrNull(stats),
+    bucketHours: bucketHoursOf(stats),
     idleMin: idle,
     topApps: [...apps.entries()].sort((a, b) => b[1] - a[1]).slice(0, 5).map(([app, minutes]) => ({ app, minutes })),
   }
@@ -237,7 +243,7 @@ const weekStart = (date: string) => {
 export function weeklyTrend(s: Snapshot, empId: string) {
   const weeks = new Map<string, { p: number; o: number; days: number }>()
   for (const r of s.dailyStats) {
-    if (r.employee_id !== empId || !r.present || r.online_minutes <= 0) continue
+    if (r.employee_id !== empId || !r.present || statDen(r) <= 0) continue
     const k = weekStart(r.stat_date)
     const cur = weeks.get(k) ?? { p: 0, o: 0, days: 0 }
     cur.p += statNum(r); cur.o += statDen(r); cur.days++

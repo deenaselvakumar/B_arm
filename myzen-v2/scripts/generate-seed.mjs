@@ -227,12 +227,14 @@ const leaves = [['priya', '2026-10-15', 'casual', 'Family function'], ['arun', '
   .map(([k, d, type, note]) => ({ id: uid(`leave:${k}:${d}`), employee_id: uid(k), leave_date: d, leave_type: type, note, created_by: uid('manager') }))
 const consents = ['chandru', 'deena', 'arun'].map((k) => ({ id: uid(`consent:${k}`), employee_id: uid(k), policy_version: '1', accepted_at: '2026-10-01T04:30:00Z', device: 'DEMO-PC' }))
 
-// 5-minute buckets for the last BUCKET_DAYS demo days (older days keep the CSV-derived percentages). Their daily_stats
-// rows get the bucket-derived score, so the dashboard, user detail and reports all agree with the timeline.
+// 5-minute buckets for the last BUCKET_DAYS demo days. Their daily_stats rows get the bucket-derived score, so the
+// dashboard, user detail and reports all agree with the timeline. Older days stand in for days whose buckets were already
+// purged by retention: only the daily rollup (score_minutes / bucket_minutes) is kept, synthesised here from the CSV
+// productive share times an activity factor, so month-level scores are not empty in the demo.
 const BUCKET_DAYS = 14
 const buckets = []
 for (const row of dailyStats) {
-  row.score_minutes = 0; row.bucket_minutes = 0; row.keystrokes = 0; row.mouse_events = 0
+  row.score_minutes = 0; row.bucket_minutes = 0; row.keystrokes = 0; row.mouse_events = 0; row.scroll_count = 0
 }
 for (const t of team.filter((x) => !x.isManager && !x.noActivity)) {
   const id = uid(t.key)
@@ -249,8 +251,19 @@ for (const t of team.filter((x) => !x.isManager && !x.noActivity)) {
     row.score_minutes = +((sum.pct / 100) * (sum.trackedSeconds / 60)).toFixed(2)
     row.keystrokes = sum.keystrokes
     row.mouse_events = sum.mouseEvents
+    row.scroll_count = sum.scrollNotches
     row.productivity_percentage = sum.pct
   }
+}
+for (const row of dailyStats) {
+  if (row.bucket_minutes > 0 || row.online_minutes <= 0) continue
+  const factor = 0.78 + rnd() * 0.17
+  const tracked = row.active_minutes + row.idle_minutes || row.online_minutes
+  row.bucket_minutes = tracked
+  row.score_minutes = +((row.productive_minutes / row.online_minutes) * factor * tracked).toFixed(2)
+  row.productivity_percentage = +((row.score_minutes / row.bucket_minutes) * 100).toFixed(2)
+  const events = Math.round(row.active_minutes * (14 + rnd() * 12))
+  row.keystrokes = Math.round(events * 0.55); row.scroll_count = Math.round(events * 0.1); row.mouse_events = events - row.keystrokes - row.scroll_count
 }
 
 // devices (filled by the desktop agent in real life) and manager notes

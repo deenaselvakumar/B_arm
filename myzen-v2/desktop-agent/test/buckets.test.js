@@ -1,6 +1,6 @@
 const test = require('node:test')
 const assert = require('node:assert/strict')
-const { scoreBucket, summarize, emptyBucket, addToBucket, bucketStart, toPayload, BUCKET_MS } = require('../src/buckets')
+const { scoreBucket, summarize, emptyBucket, addToBucket, bucketStart, toPayload, scoringFromConfig, DEFAULT_SCORING, BUCKET_MS } = require('../src/buckets')
 const vectors = require('../../tests/score-vectors.json')
 const { makeCore, run } = require('./helpers')
 
@@ -8,7 +8,7 @@ const MIN = 60000
 
 test('scoring: shared vectors (the portal checks the same file)', () => {
   for (const v of vectors.vectors) {
-    const r = scoreBucket({ ...v.bucket, start: 0 })
+    const r = scoreBucket({ ...v.bucket, start: 0 }, v.config)
     assert.equal(r.score, v.expected.score, v.name)
     assert.equal(r.idleBucket, v.expected.idleBucket, v.name)
   }
@@ -122,4 +122,76 @@ test('buckets survive a restart and offline backlog stays queued', async () => {
   a.core.store.save()
   const b = makeCore({ dir: a.dir, now: a.now })
   assert.equal(b.core.store.bucketsForDay(b.core.store.dayOf(a.now())).length > 0, true)
+})
+
+test('scroll-wheel notches are counted on their own, are part of the activity factor and alone make a bucket non-idle', () => {
+  const b = emptyBucket(0)
+  addToBucket(b, { ms: 300000, app: 'Google Chrome', category: 'productive', input: { keys: 0, clicks: 0, scroll: 75, moveSecs: 0 } })
+  assert.equal(b.scroll, 75); assert.equal(b.mouse, 0)
+  const p = toPayload(b)
+  assert.equal(p.scroll_count, 75); assert.equal(p.mouse_events, 0); assert.equal(p.keystrokes, 0)
+  assert.equal(p.score, 100, '75 notches in 5 minutes = 15 a minute = fully active')
+  assert.equal(p.active_seconds, 300, 'not an idle bucket')
+
+  const mixed = emptyBucket(0)
+  addToBucket(mixed, { ms: 300000, app: 'Google Chrome', category: 'productive', input: { keys: 20, clicks: 10, scroll: 10, moveSecs: 5 } })
+  assert.deepEqual([mixed.keys, mixed.mouse, mixed.scroll], [20, 15, 10], 'mouse = clicks + seconds with movement; scroll is separate')
+  assert.equal(toPayload(mixed).score, 60, '(20 + 15 + 10) / 75')
+  const unproductive = emptyBucket(0)
+  addToBucket(unproductive, { ms: 300000, app: 'File Explorer', category: 'unproductive', input: { keys: 0, clicks: 0, scroll: 500, moveSecs: 0 } })
+  assert.equal(toPayload(unproductive).score, 0)
+
+  const legacy = { ...emptyBucket(0), activeMs: 300000, prodMs: 300000, keys: 30, mouse: 45 }
+  delete legacy.scroll
+  assert.equal(scoreBucket(legacy).score, 100, 'a bucket saved by an older agent (no scroll field; mouse already includes scroll ticks) still scores')
+  assert.equal(toPayload(legacy).scroll_count, 0)
+})
+
+test('scoring settings from the server: weights and the full-activity threshold, with safe fallbacks', () => {
+  assert.deepEqual(scoringFromConfig(null), DEFAULT_SCORING)
+  assert.deepEqual(scoringFromConfig({}), DEFAULT_SCORING)
+  const cfg = scoringFromConfig({ score_weight_productive: '0.9', score_weight_neutral: '0.25', score_weight_unproductive: '0.1', score_full_events_per_min: '30' })
+  assert.deepEqual(cfg, { weights: { productive: 0.9, neutral: 0.25, unproductive: 0.1 }, fullEventsPerMin: 30 })
+  assert.deepEqual(scoringFromConfig({ score_weight_productive: '5', score_weight_neutral: 'x', score_full_events_per_min: '0' }), DEFAULT_SCORING, 'out of range or invalid = default')
+  const b = { ...emptyBucket(0), activeMs: 300000, neutMs: 300000, keys: 75 }
+  assert.equal(scoreBucket(b).score, 50)
+  assert.equal(scoreBucket(b, cfg).score, 12.5, '0.25 x (15/min of 30)')
+  assert.equal(toPayload(b, cfg).score, 12.5)
+})
+
+test('end to end: the score sent to the portal uses the settings the server gave this agent', async () => {
+  const { core, source, now } = makeCore({ now: (() => { let t = Date.parse('2026-10-29T04:00:00Z'); const f = () => t; f.advance = (ms) => { t += ms }; return f })(), settings: { supabaseUrl: 'http://x', supabaseAnonKey: 'k' } })
+  const sent = []
+  core.cloud.sync = async (token, payload) => { sent.push(payload); return { data: { ok: true } } }
+  core.cloud.login = async () => ({ data: { token: 't', employee: { id: 'e1', name: 'E', email: 'e@x', department: 'Eng' }, rules: [{ type: 'app', pattern: 'Visual Studio Code', category: 'productive' }], config: { score_full_events_per_min: '30' }, consent: { version: '1', accepted: true } } })
+  core.cloud.history = async () => ({ data: {} })
+  core.cloud.acceptConsent = async () => ({ data: { ok: true } })
+  core.cloud.logout = async () => ({ data: {} })
+  source.getInput = () => ({ keys: 0, clicks: 0, scroll: 1, moveSecs: 0 }) // 1 notch per 5 s tick = 12 a minute
+  await core.login('e@x', 'p')
+  core.punch('in')
+  await core.monitor.tick()
+  await run(core, now, 5 * MIN)
+  await core.syncNow()
+  const full = sent.at(-1).buckets.find((b) => b.active_seconds >= 290)
+  assert.ok(full, 'a full bucket was sent')
+  assert.ok(full.scroll_count >= 55 && full.scroll_count <= 61, `scroll notches ${full.scroll_count}`)
+  assert.equal(full.keystrokes, 0)
+  assert.ok(Math.abs(full.score - (full.scroll_count / 5 / 30) * 100) < 1, `threshold 30/min from the server: ${full.score}`)
+  core.punch('out')
+  await core.syncNow()
+  await core.logout()
+})
+
+test('a day with minutes but no 5-minute buckets has no productivity percentage (never productive / online)', async () => {
+  const { core, now } = makeCore()
+  await core.login('deena.s@barm.in', 'x')
+  core.store.session.rules = [{ type: 'app', pattern: 'Visual Studio Code', category: 'productive' }]
+  core.punch('in')
+  await core.monitor.tick()
+  await run(core, now, 2 * MIN)
+  core.store.data.buckets = {}
+  const st = core.monitor.getStats()
+  assert.equal(st.scored, false); assert.equal(st.pct, null)
+  assert.ok(st.productive >= 1, 'minutes are still reported')
 })

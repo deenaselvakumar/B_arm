@@ -4,7 +4,7 @@ import { demoIsAdmin, serviceClient, supabaseConfigured } from './data.server'
 import { isAdmin } from './admin.server'
 import type { Manager } from './auth.server'
 import { type BucketRow } from './scoring'
-import { demoBuckets } from './buckets.server'
+import { demoBuckets, fetchBuckets } from './buckets.server'
 import { addDays } from './userReport'
 
 export class DetailError extends Error {
@@ -56,15 +56,10 @@ export async function getUserExtras(manager: Manager, employeeId: string | null)
   const sb = serviceClient()
   const today = istDate(new Date())
   const start = new Date(`${addDays(today, -(BUCKET_DAYS - 1))}T00:00:00+05:30`).toISOString()
-  const buckets: BucketRow[] = []
-  for (let a = 0; a < 8000; a += 1000) {
-    const { data, error } = await sb.from('activity_buckets')
-      .select('employee_id,bucket_start,app_seconds,keystrokes,mouse_events,active_seconds,idle_seconds,productive_seconds,neutral_seconds,unproductive_seconds,score,input_tracked')
-      .eq('employee_id', employeeId).gte('bucket_start', start).order('bucket_start').range(a, a + 999)
-    if (error) { warnings.push(`${error.message}. Have you applied supabase/migrations/003_activity_buckets.sql?`); break }
-    buckets.push(...((data ?? []) as BucketRow[]).map((r) => ({ ...r, score: Number(r.score) })))
-    if (!data || data.length < 1000) break
-  }
+  const got = await fetchBuckets(sb, employeeId, start, null, 8)
+  const buckets: BucketRow[] = got.rows
+  if (got.error) warnings.push(`${got.error}. Have you applied supabase/migrations/003_activity_buckets.sql?`)
+  else if (got.legacy) warnings.push('Scroll counts are unavailable until supabase/migrations/006_scroll_scoring.sql is applied; mouse events still include scroll ticks from older agents.')
   const dev = await sb.from('devices').select('machine,os,agent_version,ip,first_seen,last_seen').eq('employee_id', employeeId).order('last_seen', { ascending: false })
   if (dev.error) warnings.push(`Devices unavailable (${dev.error.message}). Apply supabase/migrations/004_user_detail.sql.`)
   const notes = await sb.from('manager_notes').select('id,employee_id,author_id,kind,body,created_at').eq('employee_id', employeeId).order('created_at', { ascending: false }).limit(100)

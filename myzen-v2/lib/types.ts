@@ -1,3 +1,5 @@
+import type { ScoreConfig } from './scoring'
+
 export type Category = 'productive' | 'neutral' | 'unproductive'
 export type Presence = 'online' | 'away' | 'offline'
 
@@ -36,6 +38,7 @@ export interface DailyStatRow {
   bucket_minutes?: number
   keystrokes?: number
   mouse_events?: number
+  scroll_count?: number
 }
 
 export interface PunchRow {
@@ -97,6 +100,8 @@ export interface SnapshotConfig {
   leaveExcluded: boolean
   productivityTarget: number
   wellness: { overworkPct: number; overtimeDays: number; overtimeHours: number; underPct: number; weekendDays: number }
+  /** 5-minute bucket scoring: category weights and the input rate that counts as fully active (migration 006). */
+  scoring: ScoreConfig
 }
 
 export interface Snapshot {

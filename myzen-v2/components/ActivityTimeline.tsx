@@ -30,8 +30,8 @@ export default function ActivityTimeline({ employeeId, employeeName, day, onDay,
   const maxApp = apps[0]?.seconds || 1
 
   const exportDay = (f: ExportFormat) => downloadRows(
-    [['Employee', 'Time (IST)', 'Score', 'Keystrokes', 'Mouse events', 'Active (s)', 'Idle (s)', 'Productive (s)', 'Neutral (s)', 'Unproductive (s)', 'Top app'],
-      ...(rows ?? []).map((b) => [employeeName, hhmm(b.bucket_start), Number(b.score), b.keystrokes, b.mouse_events, b.active_seconds, b.idle_seconds, b.productive_seconds, b.neutral_seconds, b.unproductive_seconds, topApps([b], 1)[0]?.app ?? ''])],
+    [['Employee', 'Time (IST)', 'Score', 'Keystrokes', 'Mouse events', 'Scroll notches', 'Active (s)', 'Idle (s)', 'Productive (s)', 'Neutral (s)', 'Unproductive (s)', 'Top app'],
+      ...(rows ?? []).map((b) => [employeeName, hhmm(b.bucket_start), Number(b.score), b.keystrokes, b.mouse_events, b.scroll_count ?? 0, b.active_seconds, b.idle_seconds, b.productive_seconds, b.neutral_seconds, b.unproductive_seconds, topApps([b], 1)[0]?.app ?? ''])],
     `activity_${employeeName.replace(/\W+/g, '_')}_${day}`, f, 'Activity')
 
   return (
@@ -51,8 +51,8 @@ export default function ActivityTimeline({ employeeId, employeeName, day, onDay,
         <>
           <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
             {[
-              ['Productivity (day)', `${sum.pct.toFixed(1)}%`], ['Tracked time', minutes(sum.trackedSeconds)],
-              ['Keystrokes (count)', sum.keystrokes.toLocaleString('en-IN')], ['Mouse events', sum.mouseEvents.toLocaleString('en-IN')],
+              ['Productivity (day)', sum.hasData ? `${sum.pct.toFixed(1)}%` : 'No data'], ['Tracked time', minutes(sum.trackedSeconds)],
+              ['Keystrokes (count)', sum.keystrokes.toLocaleString('en-IN')], ['Mouse events / scroll notches', `${sum.mouseEvents.toLocaleString('en-IN')} / ${sum.scrollNotches.toLocaleString('en-IN')}`],
             ].map(([l, v]) => (
               <div key={l} className="rounded-lg bg-gray-50 border border-gray-200 p-3">
                 <p className="text-xs text-gray-500">{l}</p>
@@ -67,13 +67,13 @@ export default function ActivityTimeline({ employeeId, employeeName, day, onDay,
               {rows.map((b) => (
                 <div key={b.bucket_start} data-testid="bucket-cell" className="flex-1 min-w-[2px] border-r border-white/40"
                   style={{ backgroundColor: BAND_COLOR[scoreBand(b)], opacity: scoreBand(b) === 'idle' ? 0.6 : 0.55 + (Number(b.score) / 100) * 0.45 }}
-                  title={`${hhmm(b.bucket_start)}  score ${Number(b.score).toFixed(0)}  keys ${b.keystrokes}  mouse ${b.mouse_events}`}
+                  title={`${hhmm(b.bucket_start)}  score ${Number(b.score).toFixed(0)}  keys ${b.keystrokes}  mouse ${b.mouse_events}  scroll ${b.scroll_count ?? 0}`}
                   onMouseEnter={() => setHover(b)} />
               ))}
             </div>
             <div className="flex justify-between text-xs text-gray-500 mt-1"><span>{hhmm(rows[0].bucket_start)}</span><span>{hhmm(rows[rows.length - 1].bucket_start)}</span></div>
             <p className="text-xs text-gray-600 mt-2 h-4" data-testid="bucket-hover">
-              {hover ? `${hhmm(hover.bucket_start)}: score ${Number(hover.score).toFixed(0)} · ${hover.keystrokes} keystrokes · ${hover.mouse_events} mouse events · ${topApps([hover], 1)[0]?.app ?? '-'}` : 'Hover a block for details.'}
+              {hover ? `${hhmm(hover.bucket_start)}: score ${Number(hover.score).toFixed(0)} · ${hover.keystrokes} keystrokes · ${hover.mouse_events} mouse events · ${hover.scroll_count ?? 0} scroll notches · ${topApps([hover], 1)[0]?.app ?? '-'}` : 'Hover a block for details.'}
             </p>
             <div className="flex flex-wrap gap-4 text-xs text-gray-600">
               {(Object.keys(BAND_LABEL) as ScoreBand[]).map((k) => <span key={k} className="flex items-center gap-1"><i className="inline-block w-3 h-3 rounded-sm" style={{ backgroundColor: BAND_COLOR[k] }} />{BAND_LABEL[k]}</span>)}
@@ -97,13 +97,13 @@ export default function ActivityTimeline({ employeeId, employeeName, day, onDay,
           {showTable && (
             <div className="max-h-80 overflow-auto border border-gray-200 rounded-lg">
               <table className="w-full text-sm">
-                <thead className="sticky top-0 bg-white"><tr className="border-b border-gray-200 text-left font-semibold text-gray-700"><th className="py-2 px-3">Time (IST)</th><th className="px-3">Score</th><th className="px-3">Keystrokes</th><th className="px-3">Mouse</th><th className="px-3">Idle</th><th className="px-3">Top app</th></tr></thead>
+                <thead className="sticky top-0 bg-white"><tr className="border-b border-gray-200 text-left font-semibold text-gray-700"><th className="py-2 px-3">Time (IST)</th><th className="px-3">Score</th><th className="px-3">Keystrokes</th><th className="px-3">Mouse</th><th className="px-3">Scroll</th><th className="px-3">Idle</th><th className="px-3">Top app</th></tr></thead>
                 <tbody>
                   {rows.map((b) => (
                     <tr key={b.bucket_start} className="border-b border-gray-100">
                       <td className="py-1.5 px-3">{hhmm(b.bucket_start)}</td>
                       <td className="px-3"><span className="inline-block w-2 h-2 rounded-full mr-2" style={{ backgroundColor: BAND_COLOR[scoreBand(b)] }} />{b.active_seconds <= 0 ? 'idle' : Number(b.score).toFixed(0)}</td>
-                      <td className="px-3">{b.keystrokes}</td><td className="px-3">{b.mouse_events}</td><td className="px-3">{b.idle_seconds}s</td>
+                      <td className="px-3">{b.keystrokes}</td><td className="px-3">{b.mouse_events}</td><td className="px-3">{b.scroll_count ?? 0}</td><td className="px-3">{b.idle_seconds}s</td>
                       <td className="px-3 text-gray-700">{topApps([b], 1)[0]?.app ?? '-'}</td>
                     </tr>
                   ))}
@@ -111,7 +111,7 @@ export default function ActivityTimeline({ employeeId, employeeName, day, onDay,
               </table>
             </div>
           )}
-          <p className="text-xs text-gray-500">Only counts are stored: keystrokes and mouse events per 5 minutes, never which keys, never window titles.</p>
+          <p className="text-xs text-gray-500">Only counts are stored: keystrokes, mouse events and scroll-wheel notches per 5 minutes, never which keys, never window titles.</p>
         </>
       )}
     </div>

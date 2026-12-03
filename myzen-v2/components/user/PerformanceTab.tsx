@@ -6,7 +6,7 @@ import { ExportButtons } from '@/components/Controls'
 import { downloadRows, type ExportFormat } from '@/lib/export'
 import { monthOf, monthlySummary, previousMonth, scoreTone, teamRank, type ReportCtx } from '@/lib/userReport'
 import { monthTitle } from './MonthNav'
-import { Card, InfoTip, TONE_TEXT, WELLNESS_CHIP, pctText } from './ui'
+import { Card, InfoTip, NO_DATA, TONE_TEXT, WELLNESS_CHIP, pctText, scoreText } from './ui'
 
 const num = (v: number | null) => (v == null ? '' : +v.toFixed(1))
 
@@ -25,17 +25,18 @@ export default function PerformanceTab({ ctx, team }: { ctx: ReportCtx; team: Re
 
   return (
     <div className="space-y-6" data-testid="performance-tab">
-      <Card title={<span className="flex items-center gap-2">Performance Summary<InfoTip label="Performance">Performance = (Capacity + Productivity) ÷ 2. Capacity = min(100, online hours ÷ expected hours × 100), expected hours = completed working days × shift hours. Same figure as the header.</InfoTip></span>}
+      <Card title={<span className="flex items-center gap-2">Performance Summary<InfoTip label="Performance">Performance = (Capacity + Productivity) ÷ 2, where Productivity = average of 5-minute scores (no 5-minute data = No data). Capacity = min(100, online hours ÷ expected hours × 100), expected hours = completed working days × shift hours. Same figure as the header.</InfoTip></span>}
         actions={<ExportButtons onExport={exportRows} />}>
         <div className="overflow-x-auto">
           <table className="w-full text-sm" data-testid="performance-table">
-            <thead><tr className="text-left text-xs text-gray-500"><th className="pb-2 font-medium">Month</th><th className="pb-2 font-medium">Capacity</th><th className="pb-2 font-medium">Productivity</th><th className="pb-2 font-medium">Attendance</th><th className="pb-2 font-medium">Performance</th><th className="pb-2 font-medium">Wellness</th><th className="pb-2 font-medium">Change</th></tr></thead>
+            <thead><tr className="text-left text-xs text-gray-500"><th className="pb-2 font-medium">Month</th><th className="pb-2 font-medium">Capacity</th><th className="pb-2 font-medium">Productivity <span className="font-normal">(avg 5-min score)</span></th><th className="pb-2 font-medium">Attendance</th><th className="pb-2 font-medium">Performance</th><th className="pb-2 font-medium">Wellness</th><th className="pb-2 font-medium">5-min data</th><th className="pb-2 font-medium">Change</th></tr></thead>
             <tbody className="divide-y divide-gray-100">
               {rows.map((r) => (
                 <tr key={r.month} data-testid={`perf-${r.month}`}>
                   <td className="py-2.5 font-medium text-gray-900">{monthTitle(r.month)}{r.month === cur && <span className="ml-2 text-xs text-gray-500">(so far)</span>}</td>
-                  {([r.capacity, r.productivity, r.attendance, r.performance] as (number | null)[]).map((v, i) => <td key={i} className={`py-2.5 font-semibold ${v == null ? 'text-gray-400' : TONE_TEXT[scoreTone(v)]}`}>{pctText(v)}</td>)}
+                  {([r.capacity, r.productivity, r.attendance, r.performance] as (number | null)[]).map((v, i) => <td key={i} className={`py-2.5 font-semibold ${v == null ? 'text-gray-400' : TONE_TEXT[scoreTone(v)]}`}>{i === 0 || i === 2 ? pctText(v) : scoreText(v)}</td>)}
                   <td className="py-2.5"><span className={`px-2 py-0.5 rounded-full text-xs font-semibold ${WELLNESS_CHIP[r.wellness]}`}>{r.wellness}</span></td>
+                  <td className="py-2.5 text-gray-600">{r.bucketHours > 0 ? `${r.bucketHours.toFixed(1)} h` : NO_DATA}</td>
                   <td className="py-2.5 text-gray-700">{r.delta == null ? '-' : `${r.delta > 0 ? '+' : ''}${r.delta} pts`}</td>
                 </tr>
               ))}

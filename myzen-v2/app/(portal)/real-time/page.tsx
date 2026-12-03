@@ -77,7 +77,7 @@ export default function RealTimePage() {
                   </div>
                   <div>
                     <p className="text-gray-500">Productivity</p>
-                    <p className="font-semibold text-blue-600">{today ? `${Number(today.productivity_percentage).toFixed(1)}%` : '-'}</p>
+                    <p className="font-semibold text-blue-600">{today && Number(today.bucket_minutes ?? 0) > 0 ? `${((Number(today.score_minutes ?? 0) / Number(today.bucket_minutes)) * 100).toFixed(1)}%` : 'No data'}</p>
                   </div>
                 </div>
               </div>

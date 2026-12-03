@@ -10,9 +10,11 @@ const config = {
   screenshotsEnabled: false, idleThresholdSeconds: 300, shiftStart: '09:00', shiftEnd: '18:00', graceMinutes: 10, policyVersion: '1',
   screenshotIntervalMinutes: 10, weekOffs: [0], saturdayHours: 7, leaveExcluded: true, productivityTarget: 75,
   wellness: { overworkPct: 110, overtimeDays: 3, overtimeHours: 2, underPct: 60, weekendDays: 3 },
+  scoring: { weights: { productive: 1, neutral: 0.5, unproductive: 0 }, fullEventsPerMin: 15 },
 }
 const EMP = 'e1'
-const stat = (date, online, productive, extra = {}) => ({ employee_id: EMP, stat_date: date, online_minutes: online, active_minutes: online - 30, productive_minutes: productive, unproductive_minutes: 0, idle_minutes: 30, total_breaks_minutes: 0, productivity_percentage: 0, present: true, ...extra })
+// The 5-minute score rollup of a day: `score` = sum(bucket score / 100 x tracked minutes) over `online` tracked minutes (so score / online is the day's average).
+const stat = (date, online, score, extra = {}) => ({ employee_id: EMP, stat_date: date, online_minutes: online, active_minutes: online - 30, score_minutes: score, bucket_minutes: online, productive_minutes: 0, unproductive_minutes: 0, idle_minutes: 30, total_breaks_minutes: 0, productivity_percentage: 0, present: true, ...extra })
 const punch = (date, hhmm, type) => ({ id: `${date}${hhmm}${type}`, employee_id: EMP, punch_type: type, punch_time: new Date(`${date}T${hhmm}:00+05:30`).toISOString() })
 const brk = (date, a, b) => ({ id: `${date}${a}`, employee_id: EMP, break_start: new Date(`${date}T${a}:00+05:30`).toISOString(), break_end: b && new Date(`${date}T${b}:00+05:30`).toISOString(), duration_minutes: null, break_type: 'regular' })
 const ctxOf = (o = {}) => ({
@@ -51,6 +53,17 @@ test('scores: attendance, capacity, productivity and performance exactly as spec
   assert.equal(withToday.detail.workingDays, 5); assert.equal(withToday.detail.presentDays, 4); assert.equal(withToday.attendance, 80); assert.equal(withToday.detail.expectedHours, 34)
   // online = productive + neutral + unproductive + idle (active + idle), whichever way the row was produced
   assert.equal(monthScores(ctxOf({ stats: [stat('2026-10-01', 600, 300, { active_minutes: 500, idle_minutes: 100 })] }), '2026-10').productivity, 50)
+  // productive time is irrelevant: only the 5-minute scores count
+  const noisy = monthScores(ctxOf({ stats: [stat('2026-10-01', 540, 100, { productive_minutes: 540 })] }), '2026-10')
+  assert.ok(Math.abs(noisy.productivity - (100 / 540) * 100) < 1e-9)
+  assert.ok(Math.abs(noisy.bucketHours - 9) < 1e-9, 'hours of data behind the number')
+  // a day with presence but no buckets: no productivity and no performance (never productive / online)
+  const nobuckets = monthScores(ctxOf({ stats: [stat('2026-10-01', 540, 0, { bucket_minutes: 0, productive_minutes: 540 })] }), '2026-10')
+  assert.deepEqual([nobuckets.productivity, nobuckets.performance, nobuckets.bucketHours], [null, null, 0])
+  assert.ok(Math.abs(nobuckets.attendance - 100 / 6) < 1e-9, 'attendance does not depend on buckets: 1 of 6 working days')
+  // days with buckets are weighted by their tracked time
+  const weighted = monthScores(ctxOf({ stats: [stat('2026-10-01', 600, 600), stat('2026-10-03', 200, 0)] }), '2026-10')
+  assert.equal(weighted.productivity, 75)
   const empty = monthScores(ctxOf(), '2026-10')
   assert.deepEqual([empty.productivity, empty.capacity, empty.performance, empty.attendance], [null, null, null, null], 'no data is null, not 0')
 })
@@ -109,6 +122,9 @@ test('timeline: activity levels, break, offline gap, manual time and punch marke
   const tl = dayTimeline(c, d, buckets)
   const lv = tl.segments.filter((s) => s.type === 'activity').slice(0, 5).map((s) => s.level)
   assert.deepEqual(lv, [4, 3, 2, 1, 0], '>75, 50-75, 25-50, <25, no activity')
+  assert.deepEqual(tl.segments.find((s) => s.type === 'activity').detail, { keys: 50, mouse: 20, scroll: 0, activeSeconds: 300, idleSeconds: 0 }, 'hover breakdown; rows without scroll_count read as 0')
+  const withScroll = dayTimeline(c, d, [bucket(d, '09:00', 90, 300, { scroll_count: 42 })]).segments.find((s) => s.type === 'activity')
+  assert.deepEqual([withScroll.detail.scroll, withScroll.app, withScroll.score], [42, 'Code', 90])
   assert.deepEqual(tl.segments.find((s) => s.type === 'break'), { type: 'break', from: 600, to: 615, label: 'Break' })
   assert.deepEqual(tl.segments.find((s) => s.type === 'manual'), { type: 'manual', from: 660, to: 690, label: 'Call' })
   const off = tl.segments.filter((s) => s.type === 'offline')
@@ -187,11 +203,13 @@ test('per-employee settings validation: shapes, ranges, nulls reset to the org d
 test('user report export: scores, wellness and one row per day of the month', () => {
   const c = ctxOf({ stats: [stat('2026-10-05', 540, 400)], punches: [punch('2026-10-05', '09:30', 'in'), punch('2026-10-05', '18:30', 'out')] })
   const rows = userReportRows(c, '2026-10')
-  assert.deepEqual(rows[1], ['Employee', 'E']); assert.ok(rows.some((r) => r[0] === 'Productivity %' && r[1] === +((400 / 540) * 100).toFixed(1)))
+  assert.deepEqual(rows[1], ['Employee', 'E']); assert.ok(rows.some((r) => r[0] === 'Productivity % (avg 5-min score)' && r[1] === +((400 / 540) * 100).toFixed(1)) && rows.some((r) => r[0] === '5-min data (h)' && r[1] === 9))
   const head = rows.findIndex((r) => r[0] === 'Date')
   const days = rows.slice(head + 1)
   assert.equal(days.length, 8, 'Oct 1 to today (Oct 8)')
   const d5 = days.find((r) => r[0] === '2026-10-05')
   assert.deepEqual([d5[2], d5[3], d5[4], d5[10]], ['present', '09:30', '18:30', 30], 'late by 30 minutes')
+  assert.deepEqual([d5[8], d5[9]], [540, +((400 / 540) * 100).toFixed(1)], '5-min data minutes and the day average')
+  assert.equal(days.find((r) => r[0] === '2026-10-06')[9], 'No data')
   assert.equal(days.find((r) => r[0] === '2026-10-04')[1], 'weekoff'); assert.equal(days.find((r) => r[0] === '2026-10-06')[2], 'absent')
 })

@@ -9,9 +9,9 @@ The agent is **not** a website: it is a compact Electron window (with a tray ico
 Compact dark tray-style window, modelled on a typical time-tracker layout with original MyZenV2 branding:
 
 - **Header:** recording indicator (red pulsing dot = recording, amber = on break, grey = not recording), app name, **info** (what is and isn't recorded) and **settings** (read-only status) icons.
-- **CURRENT WORKING TIME:** live h m s counter for today. It counts only while you are punched in and not on a break.
+- **CURRENT WORKING TIME:** live h m s counter for today. It is derived from the persisted punch-in time and break start/end times and the wall clock (`src/elapsed.js`), never from an in-memory tick count, so it survives a window reload or reopen, an agent restart and laptop sleep. It stops growing during a break. If you are still punched in from an earlier day it shows today's time since 00:00 and a banner offers "Punch out and log time"; it never silently resets to 0.
 - **PUNCH IN / PUNCH OUT** (toggle), **START BREAK / END BREAK**, **LOG TIME** (form + timesheet history).
-- **All breaks duration:** today's total, counting up live during a break.
+- **All breaks duration:** today's total, derived the same way (persisted), counting up live during a break.
 - **Activity logs (count chip):** number of today's activity logs. Click it (or the list icon bottom right) to browse: a productive/neutral/unproductive/idle bar, top apps, and every log row with time, app, site host, category and duration.
 - **Screenshots chip:** `off` by default; when enabled shows today's capture count and the interval.
 - **SIGN OUT**, a sync button (badge = items waiting to upload) and a version/copyright footer.
@@ -47,7 +47,7 @@ Live mode: set `SUPABASE_URL` and `SUPABASE_ANON_KEY` (the **anon** key only; ne
 - Everything is written to `state.json` in the app's data folder first. A background loop pushes unsynced rows (client-generated UUIDs, so retries are safe) every 30 s and shortly after each action. The UI shows "N items waiting to sync" while offline.
 - **Log Time** takes a date (not in the future), then hours (0-24) or start+end, plus a description. It syncs as a `timesheet_entries` row and appears on the manager's User Detail → Timesheet tab, unapproved.
 - Log out is refused with a warning while unsynced items remain (you can force it and lose them).
-- If the app is closed while punched in, tracking stops but you stay punched in; the UI flags a punch left open from a previous day.
+- If the app is closed while punched in, tracking stops but you stay punched in, and the working-time counter keeps following the wall clock. A punch left open from a previous day is flagged with a banner (punch out, then log the time you actually worked).
 - Logging in on a second PC restores the last 30 days from Supabase.
 
 ## What is collected
@@ -57,10 +57,10 @@ Live mode: set `SUPABASE_URL` and `SUPABASE_ANON_KEY` (the **anon** key only; ne
 | Foreground app name | Keystrokes content (which keys) or any typed text |
 | Site host (e.g. `github.com`), only where the OS API provides it | URL path/query, window titles (read locally to classify, never stored), page content |
 | Seconds since last input (OS idle timer; idle after 5 min by default) | Mouse positions, clipboard |
-| COUNT of keystrokes and mouse events per 5-minute bucket (Windows) | Which keys, what was typed, where the mouse was |
+| COUNT of keystrokes, mouse events and scroll-wheel notches per 5-minute bucket (Windows) | Which keys, what was typed, where the mouse was |
 | Punch, break, manual time entries | Anything while punched out or on break |
 
-Productivity is scored per 5-minute bucket: app category weight (productive 1, neutral 0.5, unproductive 0) x time share x activity (keystrokes + mouse events per minute, full at 15); a bucket with no input is idle and scores 0. The day % is the time-weighted average of the bucket scores. Rules (by process name, display name or window title) come from the `app_category_rules` table at login and every 10 minutes (built-in defaults in demo mode). Formulas and the migration path are in the top-level README ("Productivity scoring and app detection").
+Productivity is scored per 5-minute bucket: app category weight (productive 1, neutral 0.5, unproductive 0) x time share x activity ((keystrokes + mouse events + scroll notches) per minute, full at 15; weights and threshold come from `system_config`); a bucket with no input is idle and scores 0. The day % is the time-weighted average of the bucket scores. Rules (by process name, display name or window title) come from the `app_category_rules` table at login and every 10 minutes (built-in defaults in demo mode). Formulas and the migration path are in the top-level README ("Productivity scoring and app detection").
 
 ## Foreground-app detection
 

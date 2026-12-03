@@ -56,13 +56,13 @@ test('xlsx: valid zip with sheet data, bold header, and no executable formulas',
 
 // ------------------------------------------------------------------------------------------------ scoring
 import { readFileSync } from 'node:fs'
-import { scoreParts, summarizeBuckets, bucketsFromSessions, prodPctOf, scoreBand, topApps, BUCKET_MS } from '../lib/scoring.ts'
+import { scoreParts, summarizeBuckets, bucketsFromSessions, prodPctOf, prodPctOrNull, bucketHoursOf, scoreConfigFrom, inputEvents, DEFAULT_SCORE_CONFIG, scoreBand, topApps, BUCKET_MS } from '../lib/scoring.ts'
 
 const vectors = JSON.parse(readFileSync(new URL('./score-vectors.json', import.meta.url), 'utf8'))
 
 test('scoring: the shared vectors give the same scores as the desktop agent', () => {
   for (const v of vectors.vectors) {
-    const r = scoreParts(v.bucket)
+    const r = scoreParts(v.bucket, v.config)
     assert.equal(r.score, v.expected.score, v.name)
     assert.equal(r.idleBucket, v.expected.idleBucket, v.name)
   }
@@ -78,12 +78,31 @@ test('scoring: daily % is the time-weighted average of bucket scores', () => {
   assert.deepEqual(topApps([{ ...row(1, 1), app_seconds: { A: 10, B: 30 } }, { ...row(1, 1), app_seconds: { A: 30 } }]), [{ app: 'A', seconds: 40 }, { app: 'B', seconds: 30 }])
 })
 
-test('daily rows: bucket-scored days and legacy days combine without mixing up denominators', () => {
-  assert.equal(prodPctOf([{ online_minutes: 100, productive_minutes: 50 }]), 50, 'legacy day: productive / online')
-  assert.equal(prodPctOf([{ online_minutes: 100, productive_minutes: 90, score_minutes: 30, bucket_minutes: 60 }]), 50, 'bucket day wins over the legacy fields')
-  assert.equal(prodPctOf([{ online_minutes: 100, productive_minutes: 50 }, { online_minutes: 100, productive_minutes: 0, score_minutes: 50, bucket_minutes: 100 }]), 50)
-  assert.equal(prodPctOf([{ online_minutes: 0, productive_minutes: 0 }]), 0)
-  assert.equal(prodPctOf([]), 0)
+test('daily rows: only bucket-scored days count; productive / online is never used', () => {
+  assert.equal(prodPctOf([{ online_minutes: 100, productive_minutes: 50 }]), 0, 'a day without buckets has no percentage')
+  assert.equal(prodPctOrNull([{ online_minutes: 100, productive_minutes: 50 }]), null)
+  assert.equal(prodPctOrNull([]), null)
+  assert.equal(prodPctOf([{ online_minutes: 100, productive_minutes: 90, score_minutes: 30, bucket_minutes: 60 }]), 50, 'score_minutes / bucket_minutes')
+  assert.equal(prodPctOf([{ productive_minutes: 50 }, { productive_minutes: 0, score_minutes: 50, bucket_minutes: 100 }]), 50, 'unscored days do not dilute the average')
+  assert.equal(bucketHoursOf([{ score_minutes: 30, bucket_minutes: 90 }, { score_minutes: 0, bucket_minutes: 30 }]), 2)
+})
+
+test('scoring: scroll notches count as input, old rows without scroll_count still work, config is applied', () => {
+  const idle = { prodMs: 300000, neutMs: 0, unprodMs: 0, activeMs: 300000, idleMs: 0, keys: 0, mouse: 0, inputTracked: true }
+  assert.equal(scoreParts(idle).idleBucket, true, 'no input at all is idle')
+  assert.deepEqual([scoreParts({ ...idle, scroll: 1 }).idleBucket, scoreParts({ ...idle, scroll: 1 }).score], [false, 1.33], 'one notch in 5 minutes = 1/75 of full activity')
+  assert.equal(scoreParts({ ...idle, scroll: 75 }).score, 100)
+  assert.equal(scoreParts({ ...idle, keys: 25, mouse: 25, scroll: 25 }).score, 100, 'keys + mouse + scroll are summed')
+  const cfg = scoreConfigFrom({ score_weight_productive: '0.9', score_weight_neutral: '0.4', score_weight_unproductive: '0.1', score_full_events_per_min: '30' })
+  assert.deepEqual(cfg, { weights: { productive: 0.9, neutral: 0.4, unproductive: 0.1 }, fullEventsPerMin: 30 })
+  assert.equal(scoreParts({ ...idle, keys: 75 }, cfg).score, 45, '0.9 x (15/min of 30)')
+  assert.deepEqual(scoreConfigFrom({ score_weight_neutral: '7', score_full_events_per_min: 'abc' }), DEFAULT_SCORE_CONFIG, 'invalid values fall back to the defaults')
+  const row = { keystrokes: 3, mouse_events: 4 }
+  assert.equal(inputEvents(row), 7, 'rows from agents without scroll_count (their mouse_events already include scroll ticks)')
+  assert.equal(inputEvents({ ...row, scroll_count: 5 }), 12)
+  const sum = summarizeBuckets([{ employee_id: 'e', bucket_start: 'x', app_seconds: {}, keystrokes: 10, mouse_events: 5, scroll_count: 7, active_seconds: 300, idle_seconds: 0, productive_seconds: 300, neutral_seconds: 0, unproductive_seconds: 0, score: 80 }])
+  assert.deepEqual([sum.scrollNotches, sum.hasData, sum.hours], [7, true, 300 / 3600])
+  assert.deepEqual([summarizeBuckets([]).hasData, summarizeBuckets([]).hours], [false, 0])
 })
 
 test('demo buckets: derived from sessions, aligned, bounded, deterministic and consistent with the demo daily stats', () => {
@@ -102,7 +121,10 @@ test('demo buckets: derived from sessions, aligned, bounded, deterministic and c
   const last14 = demo.sessions.filter((x) => x.start_time >= '2026-10-16T00:00:00+05:30')
   const buckets = demo.employees.flatMap((e) => bucketsFromSessions(e.id, last14.filter((x) => x.employee_id === e.id)))
   assert.ok(buckets.length > 500)
-  const day = demo.dailyStats.filter((r) => r.bucket_minutes > 0)
+  assert.ok(buckets.some((b) => b.scroll_count > 0), 'demo buckets include scroll notches')
+  const older = demo.dailyStats.filter((r) => r.stat_date < '2026-10-16' && r.online_minutes > 0)
+  assert.ok(older.length > 20 && older.every((r) => r.bucket_minutes > 0 && Math.abs(r.productivity_percentage - (r.score_minutes / r.bucket_minutes) * 100) < 0.1), 'older demo days carry a bucket rollup, so month scores are not empty')
+  const day = demo.dailyStats.filter((r) => r.bucket_minutes > 0 && r.stat_date >= '2026-10-16' && demo.sessions.some((x) => x.employee_id === r.employee_id && x.start_time.startsWith(r.stat_date)))
   assert.ok(day.length >= 6)
   const ids = new Set(demo.employees.map((e) => e.id))
   for (const r of day) {
@@ -112,5 +134,6 @@ test('demo buckets: derived from sessions, aligned, bounded, deterministic and c
     assert.ok(Math.abs(sum.pct - r.productivity_percentage) < 0.05, `${r.stat_date}: ${sum.pct} vs ${r.productivity_percentage}`)
     assert.ok(Math.abs(r.bucket_minutes - sum.trackedSeconds / 60) < 0.02)
     assert.equal(r.keystrokes, sum.keystrokes)
+    assert.equal(r.scroll_count, sum.scrollNotches, 'seed daily_stats carry the bucket scroll notches')
   }
 })

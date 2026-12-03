@@ -1,6 +1,6 @@
 // Org-level settings that the Settings page may edit (a whitelist: nothing else in system_config is writable from
 // the portal). Shared by the API (validation) and the page (form), so limits can never drift apart.
-export type SettingKind = 'int' | 'bool' | 'onoff' | 'time' | 'teams' | 'weekdays' | 'version'
+export type SettingKind = 'int' | 'float' | 'bool' | 'onoff' | 'time' | 'teams' | 'weekdays' | 'version'
 export interface SettingDef {
   key: string
   label: string
@@ -8,7 +8,7 @@ export interface SettingDef {
   min?: number
   max?: number
   unit?: string
-  group: 'Screenshots' | 'Retention' | 'Monitoring' | 'Shifts' | 'Working days' | 'Wellness'
+  group: 'Screenshots' | 'Retention' | 'Monitoring' | 'Shifts' | 'Working days' | 'Wellness' | 'Productivity score'
   help: string
   default: string
 }
@@ -36,6 +36,10 @@ export const SETTING_DEFS: SettingDef[] = [
   { key: 'wellness_overtime_days', label: 'Overtime days for OVERWORKED', kind: 'int', min: 1, max: 14, unit: 'days', group: 'Wellness', default: '3', help: 'This many days (in 14) above the overtime hours below = OVERWORKED.' },
   { key: 'wellness_overtime_hours', label: 'Overtime hours per day', kind: 'int', min: 1, max: 8, unit: 'hours', group: 'Wellness', default: '2', help: 'A day with more overtime than this counts towards the line above.' },
   { key: 'wellness_under_pct', label: 'Underutilized below', kind: 'int', min: 10, max: 100, unit: '% of shift', group: 'Wellness', default: '60', help: 'Average online hours below this share of the shift = UNDERUTILIZED.' },
+  { key: 'score_weight_productive', label: 'Productive app weight', kind: 'float', min: 0, max: 1, group: 'Productivity score', default: '1', help: 'Category factor of a 5-minute score for time in productive apps (default 1). Applies to buckets recorded after agents refresh their settings (about every 10 minutes).' },
+  { key: 'score_weight_neutral', label: 'Neutral app weight', kind: 'float', min: 0, max: 1, group: 'Productivity score', default: '0.5', help: 'Category factor for neutral apps (default 0.5).' },
+  { key: 'score_weight_unproductive', label: 'Unproductive app weight', kind: 'float', min: 0, max: 1, group: 'Productivity score', default: '0', help: 'Category factor for unproductive apps (default 0).' },
+  { key: 'score_full_events_per_min', label: 'Fully active at', kind: 'int', min: 1, max: 600, unit: 'inputs / minute', group: 'Productivity score', default: '15', help: 'Keys typed + mouse events + scroll notches per minute that earn the full activity factor (15 a minute = 75 in a 5-minute block). A block with no input at all is idle and scores 0.' },
   { key: 'wellness_weekend_days', label: 'Weekend days for BURNOUT RISK', kind: 'int', min: 1, max: 14, unit: 'days', group: 'Wellness', default: '3', help: 'Worked week-off days in the last 14 days that count as frequent weekend work.' },
 ]
 
@@ -50,6 +54,12 @@ export function validateSetting(key: string, raw: unknown): { ok: true; value: s
   switch (d.kind) {
     case 'int': {
       if (!/^-?\d+$/.test(v)) return bad('must be a whole number.')
+      const n = Number(v)
+      if (n < d.min! || n > d.max!) return bad(`must be between ${d.min} and ${d.max}.`)
+      return { ok: true, value: String(n) }
+    }
+    case 'float': {
+      if (!/^\d+(\.\d+)?$/.test(v)) return bad('must be a number.')
       const n = Number(v)
       if (n < d.min! || n > d.max!) return bad(`must be between ${d.min} and ${d.max}.`)
       return { ok: true, value: String(n) }

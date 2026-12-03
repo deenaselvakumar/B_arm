@@ -9,7 +9,8 @@
 # Output: one JSON line per interval on stdout:
 #   {"t":<ms>,"pid":123,"exe":"chrome.exe","app":"Google Chrome","title":"...","idleMs":1500,
 #    "keys":12,"clicks":3,"scroll":2,"moveSecs":4,"hooks":true}
-# keys/clicks/scroll/moveSecs are COUNTS since the previous line. The input hooks only increment counters: they never
+# keys/clicks/scroll/moveSecs are COUNTS since the previous line; scroll = wheel NOTCHES (one notch = 120 wheel units, so a
+# free-spinning or high-resolution wheel that reports small steps is added up and not over-counted). The input hooks only increment counters: they never
 # read which key was pressed, the mouse position, or any text. The window title is used by the agent on this PC to
 # classify the app and is never stored or uploaded.
 param(
@@ -58,6 +59,7 @@ public static class MZ
     [DllImport("kernel32.dll", CharSet = CharSet.Unicode)] static extern bool QueryFullProcessImageName(IntPtr h, uint flags, StringBuilder sb, ref uint size);
 
     static int keys, clicks, scroll, moveSecs;
+    static int wheelRemainder; // only touched by the hook thread
     static long lastMoveSec = -1;
     static bool hooksOk;
     static string hookError = "";
@@ -81,7 +83,15 @@ public static class MZ
         {
             int m = (int)w;
             if (m == 0x201 || m == 0x204 || m == 0x207 || m == 0x20B) Interlocked.Increment(ref clicks);
-            else if (m == 0x20A || m == 0x20E) Interlocked.Increment(ref scroll);
+            else if (m == 0x20A || m == 0x20E)
+            {
+                // MSLLHOOKSTRUCT.mouseData (offset 8): the high word is the signed wheel delta. Only its size is used.
+                int delta = Math.Abs((short)(Marshal.ReadInt32(l, 8) >> 16));
+                wheelRemainder += delta;
+                int notches = wheelRemainder / 120;
+                wheelRemainder -= notches * 120;
+                if (notches > 0) Interlocked.Add(ref scroll, notches);
+            }
             else if (m == 0x200)
             {
                 long sec = Environment.TickCount / 1000; // distinct seconds with movement, not pixels or coordinates

@@ -265,3 +265,45 @@ test('004: upgrade is idempotent; devices, per-employee overrides and manager_no
   assert.equal((await q(db, 'select count(*)::int c from manager_notes'))[0].c, 0, 'no JWT, no rows')
   await db.exec('reset role')
 })
+
+test('006: scroll_count + scoring settings; upgrade from 001-004 with data is idempotent; old agents (no scroll_count) keep working', async () => {
+  const db = await newDb()
+  for (const f of ['001_initial', '002_screenshots_retention', '003_activity_buckets', '004_user_detail']) await db.exec(read(`migrations/${f}.sql`))
+  const E = '00000000-0000-4000-8000-000000000002'
+  await db.exec(`insert into employees (id, email, name, department, password_hash) values ('${E}', 'e@barm.in', 'Emp', 'Engineering', crypt('pw12345678', gen_salt('bf', 4)));
+    update system_config set config_value = '12' where config_key = 'idle_threshold_seconds';
+    insert into activity_buckets (employee_id, bucket_start, active_seconds, keystrokes, mouse_events, score) values ('${E}', '2026-10-29T04:00:00Z', 300, 100, 40, 80);
+    insert into daily_stats (employee_id, stat_date, online_minutes, active_minutes, productive_minutes, idle_minutes, productivity_percentage, score_minutes, bucket_minutes, present)
+      values ('${E}', '2026-10-29', 100, 90, 70, 10, 99, 4, 5, true), ('${E}', '2026-10-28', 100, 90, 70, 10, 70, 0, 0, true)`)
+  await db.exec(read('migrations/006_scroll_scoring.sql'))
+  await db.exec(read('migrations/006_scroll_scoring.sql'))
+  const cfg = Object.fromEntries((await q(db, `select config_key k, config_value v from system_config where config_key like 'score_%'`)).map((r) => [r.k, r.v]))
+  assert.deepEqual(cfg, { score_weight_productive: '1', score_weight_neutral: '0.5', score_weight_unproductive: '0', score_full_events_per_min: '15' })
+  await db.exec(`update system_config set config_value = '0.4' where config_key = 'score_weight_neutral'; select 1`)
+  await db.exec(read('migrations/006_scroll_scoring.sql'))
+  assert.equal((await q(db, `select config_value v from system_config where config_key = 'score_weight_neutral'`))[0].v, '0.4', 're-running keeps an edited setting')
+  assert.equal((await q(db, `select config_value v from system_config where config_key = 'idle_threshold_seconds'`))[0].v, '12', 'other settings untouched')
+  const old = (await q(db, `select scroll_count s, keystrokes k from activity_buckets`))[0]
+  assert.deepEqual([old.s, old.k], [0, 100], 'existing buckets get scroll_count 0')
+  const ds = await q(db, `select stat_date::text d, productivity_percentage::float p from daily_stats order by stat_date`)
+  assert.deepEqual(ds, [{ d: '2026-10-28', p: 70 }, { d: '2026-10-29', p: 80 }], 'a day with buckets is repaired to score / tracked; a day without is left alone')
+  const scores = (await q(db, `select agent_config_payload('${E}') j`))[0].j.config
+  assert.equal(scores.score_weight_neutral, '0.4'); assert.equal(scores.score_full_events_per_min, '15', 'the agent receives the scoring settings')
+
+  const call = (sql, p) => as(db, 'anon', async () => (await db.query(sql, p)).rows[0].r)
+  const tok = (await call(`select agent_login('e@barm.in', 'pw12345678', 'pc') r`)).token
+  const base = Date.parse('2026-10-30T04:00:00Z')
+  const sync = (buckets, extra = {}) => call(`select agent_sync($1, $2::jsonb) r`, [tok, JSON.stringify({ status: 'online', buckets, ...extra })])
+  const b = (i, o) => ({ bucket_start: new Date(base + i * 300000).toISOString(), app_seconds: { Code: 300 }, keystrokes: 20, mouse_events: 10, active_seconds: 300, idle_seconds: 0, productive_seconds: 300, neutral_seconds: 0, unproductive_seconds: 0, score: 40, input_tracked: true, ...o })
+  assert.equal((await sync([b(0), b(1, { scroll_count: 45, score: 100 }), b(2, { scroll_count: -3 }), b(3, { scroll_count: 9999999 })])).ok, true)
+  const rows = await q(db, `select scroll_count s from activity_buckets where bucket_start >= '2026-10-30' order by bucket_start`)
+  assert.deepEqual(rows.map((r) => r.s), [0, 45, 0, 100000], 'old agents omit it (0); negative and absurd values are clamped')
+  const day = (await q(db, `select scroll_count sc, keystrokes k, mouse_events m, productivity_percentage::float p, bucket_minutes::float bm from daily_stats where stat_date = '2026-10-30'`))[0]
+  assert.deepEqual([day.sc, day.k, day.m, day.bm], [100045, 80, 40, 20])
+  assert.equal(day.p, 55, '(40 + 100 + 40 + 40) / 4: the bucket average, as uploaded')
+
+  await sync([], { stats: { date: '2026-10-31', online: 60, active: 50, productive: 45, unproductive: 0, idle: 10, breaks: 0, pct: 75 } })
+  const legacy = (await q(db, `select productivity_percentage::float p, bucket_minutes::float bm, online_minutes o from daily_stats where stat_date = '2026-10-31'`))[0]
+  assert.deepEqual([legacy.p, legacy.bm, legacy.o], [0, 0, 60], 'a day with minutes but no buckets has no percentage (the agent-sent productive/online ratio is ignored)')
+  await db.close()
+})

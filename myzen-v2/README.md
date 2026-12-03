@@ -56,9 +56,9 @@ Sample data: Chandru P and Deena Selvakumar for Oct 2026 are seeded from the two
 ## Tests
 
 ```bash
-cd desktop-agent && npm test       # 56 agent tests (57 with PWSH=/path/to/pwsh, which also compiles fg.ps1): sync, consent, compression/blur, idle, offline backoff, 5-minute buckets, device registration, Windows detection chain
-cd .. && npm test                  # 28 tests: shift rules, XLSX writer, scoring vectors, demo buckets, User Detail calculations (scores, wellness, timeline, highlights), settings validation, migrations 002 + 003 + 004 (Node 22+ for the .ts imports)
-npm run check:schema               # schema.sql must equal migrations 001 to 004
+cd desktop-agent && npm test       # 70 agent tests (one more with PWSH=/path/to/pwsh, which also compiles fg.ps1): sync, consent, compression/blur, idle, offline backoff, 5-minute buckets, device registration, Windows detection chain
+cd .. && npm test                  # 30 tests: shift rules, XLSX writer, scoring vectors, demo buckets, User Detail calculations (scores, wellness, timeline, highlights), settings validation, migrations 002 + 003 + 004 + 006 (Node 22+ for the .ts imports)
+npm run check:schema               # schema.sql must equal migrations 001 to 004 and 006
 npm run build && npm run e2e       # 19 end-to-end tests: built portal + real agent core + the real SQL in PGlite
 ```
 
@@ -151,18 +151,26 @@ Optional demo rows (holidays, 3 sample consents, leaves) are only in `seed.sql`;
 
 **Rules.** Match by process name (`chrome.exe`, `EXCEL.EXE`, `explorer.exe`...), display name, or window title, case-insensitive. New rule type `title` ("window title contains"). Precedence: website > title > application, longest pattern wins. Productive: Claude, Grok / Grok Bot (apps and claude.ai / grok.com), Google Chrome, Microsoft Excel, plus the existing AI tools. Unproductive: File Explorer and the terminals (`cmd.exe`, `powershell.exe`, `pwsh.exe`, `WindowsTerminal.exe`, Windows Terminal). Two decisions you did not ask for, both editable on the Rules page: the old `Terminal = productive` default is now unproductive (as requested for terminals), and title rules mark YouTube, Facebook, Instagram, Netflix and Reddit tabs unproductive (so a Chrome tab on YouTube does not count as productive just because Chrome is).
 
-**Scoring, per 5-minute bucket (clock-aligned, IST and UTC coincide).** The agent tracks seconds per app, keystroke count, mouse events (clicks + scroll ticks + seconds with mouse movement) and idle seconds.
+**Scoring, per 5-minute bucket (clock-aligned, IST and UTC coincide).** The agent tracks seconds per app, keystroke count, mouse events (clicks + seconds with mouse movement), **scroll-wheel notches** (`scroll_count`, one per 120 units of wheel delta; counts only) and idle seconds.
 
 ```
 category = (productive x 1 + neutral x 0.5 + unproductive x 0) / tracked seconds      (idle seconds weigh 0)
-activity = min(1, (keystrokes + mouse events) per minute / 15)
+activity = min(1, (keys + mouse events + scroll notches) / (15 x 5))                  full at 15 input events a minute over the 5 minutes
 score    = 100 x category x activity            no input in the bucket => idle bucket, score 0
-day %    = sum(score x tracked) / sum(tracked)  time-weighted over online time
+period % = sum(score x tracked seconds) / sum(tracked seconds)     time-weighted over tracked buckets
 ```
 
-If a PC cannot count input (no hooks) the idle timer decides "no input" and activity is 1. `FULL_EVENTS_PER_MIN = 15` is a constant in `desktop-agent/src/buckets.js` and `lib/scoring.ts`; `tests/score-vectors.json` runs against both implementations. Buckets live in `activity_buckets` (unique per employee and `bucket_start`), are sent through the extended `agent_sync` RPC with the anon key only, and `daily_stats` (`score_minutes`, `bucket_minutes`, `keystrokes`, `mouse_events`, `productivity_percentage`) is recomputed server-side from them per IST day. Days recorded before buckets existed keep productive / online. Buckets are deleted with raw activity after `activity_retention_days`.
+The weights (`score_weight_productive` 1, `score_weight_neutral` 0.5, `score_weight_unproductive` 0) and the full-activity threshold (`score_full_events_per_min` 15) are `system_config` keys, editable on Settings > Productivity score. They reach agents with the config payload (within 10 minutes or at login) and the portal with the snapshot. Changing them affects new buckets only; stored scores are not recomputed. `tests/score-vectors.json` runs against both implementations (agent JS and portal TS), including custom configs.
 
-**Portal.** Dashboard, Real Time and Reports use the bucket score; User Detail > Productivity has a day picker, a 5-minute timeline coloured by score (grey = idle, red < 40, amber 40-69, green 70+), keystrokes/mouse per bucket, top apps and a CSV/Excel export of the day; the Summary and Productivity reports and their exports gained Keystrokes and Mouse events columns and a formula footnote. `/api/buckets?employee=&from=&to=` is manager-scoped (403 for employees mapped to someone else, at most 14 days). Demo mode has bucket data for the last 14 demo days (16 to 29 Oct 2026, derived from the demo sessions); older demo days keep their CSV-derived percentages.
+**One number everywhere.** The header Productivity %, Today's Summary, Productivity tab, dashboard, reports, `daily_stats.productivity_percentage` and Performance (= (capacity + productivity) / 2) all use that time-weighted average of 5-minute scores; the old productive time / online time ratio is no longer used. With no buckets the portal shows **No data** (never 0%) and says how many hours of 5-minute data a number is based on. Older demo days stand in for days whose buckets were purged by retention and carry a synthesised rollup. Buckets live in `activity_buckets` (unique per employee and `bucket_start`), are sent through `agent_sync` with the anon key only, and `daily_stats` (`score_minutes`, `bucket_minutes`, `keystrokes`, `mouse_events`, `scroll_count`, `productivity_percentage`) is recomputed server-side per IST day. Buckets are deleted with raw activity after `activity_retention_days`.
+
+**Old agents.** An agent without scroll counting omits `scroll_count` (stored as 0; its `mouse_events` already included scroll ticks), so its buckets stay valid. Windows detection is the only place that reads the wheel (`desktop-agent/src/win/fg.ps1`, delta magnitude only, never keys or window titles).
+
+### Applying migration 006 (scroll-aware scoring)
+
+Back up, then run [`supabase/migrations/006_scroll_scoring.sql`](supabase/migrations/006_scroll_scoring.sql) in the SQL editor (needs 001 to 004; idempotent). It adds `activity_buckets.scroll_count` and `daily_stats.scroll_count`, inserts the four `score_*` config defaults if missing, re-defines `agent_sync` (scroll count; the legacy productive/online percentage is no longer written) and back-fills `daily_stats.productivity_percentage` from the bucket rollups. It re-declares `agent_sync` from the 003 version, so if you applied a local migration 005 that also changes `agent_sync`, merge the two before running it, then `npm run build:schema`. Redeploy the portal and rebuild the agents. The portal tolerates a database without 006 (it falls back to the old columns and says so in the logs).
+
+**Portal.** Dashboard, Real Time and Reports use the bucket score; User Detail > Productivity has a day picker, a 5-minute timeline coloured by score (grey = idle, red < 40, amber 40-69, green 70+), keystrokes/mouse/scroll per bucket (hover shows keys, mouse, scroll, app and score), top apps and a CSV/Excel export of the day; the Summary and Productivity reports and their exports gained Keystrokes, Mouse events and Scroll notches columns and a formula footnote. `/api/buckets?employee=&from=&to=` is manager-scoped (403 for employees mapped to someone else, at most 14 days). Demo mode has bucket data for the last 14 demo days (16 to 29 Oct 2026, derived from the demo sessions); older demo days carry a synthesised rollup.
 
 ### Applying migration 003 to an existing project
 
@@ -180,7 +188,7 @@ If a PC cannot count input (no hooks) the idle timer decides "no input" and acti
 
 | Score | Formula (this month) |
 | --- | --- |
-| Productivity % | productive time / online time x 100, online = productive + neutral + unproductive + idle. The 5-minute bucket score average is shown as a secondary line (the dashboard and reports keep using the bucket score). |
+| Productivity % | Average of 5-minute scores (time-weighted over tracked buckets): each score = app category x activity (keys + mouse events + scroll notches); idle blocks score 0. "No data" without buckets. |
 | Attendance % | days present / working days x 100. Working days exclude week-offs (org `weekoff_days`, Sunday by default, or the employee's own `week_offs`, e.g. Saturday), holidays and, while `leave_excluded_from_attendance` is true, approved leave. Today counts only once the employee has punched in. |
 | Capacity | min(100, online hours / expected hours x 100); expected = completed working days (before today) x shift hours (9 h by default, `saturday_shift_hours` = 7 on Saturdays). |
 | Performance | (Capacity + Productivity) / 2. The Performance Summary tab shows the same number. |

@@ -25,7 +25,7 @@ export default function TrendCard({ ctx, team, pinned, onPin, onRefresh, compact
 
   return (
     <Card testId="trend-card" title={<span className="flex items-center gap-2">Performance Trend
-      <InfoTip label="Performance Trend">Daily performance = (capacity + productivity) ÷ 2. Capacity = online hours ÷ shift hours (max 100). Productivity = productive ÷ online time. The dashed line is the productivity target ({data[0]?.target ?? ctx.config.productivityTarget}%); the pink line is the team average for the same day.</InfoTip></span>}
+      <InfoTip label="Performance Trend">Daily performance = (capacity + productivity) ÷ 2. Capacity = online hours ÷ shift hours (max 100). Productivity = average of the day&apos;s 5-minute scores (app category x keys + mouse events + scroll notches); a day without 5-minute data has no point. The dashed line is the productivity target ({data[0]?.target ?? ctx.config.productivityTarget}%); the pink line is the team average for the same day.</InfoTip></span>}
       actions={<>
         {!compact && <Segmented value={week} options={WEEKS} onChange={setWeek} />}
         <IconButton title={pinned ? 'Unpin chart' : 'Pin chart (keeps it visible on every tab)'} active={pinned} onClick={onPin}><Pin className="w-4 h-4" /></IconButton>

@@ -1,6 +1,8 @@
 // Pure calculations behind the User Detail page (no I/O, so they are unit-tested with node --test).
 //
-//   Productivity % = productive / (productive + neutral + unproductive + idle) x 100          (this month)
+//   Productivity % = average of the 5-minute scores, time-weighted over tracked buckets            (this month)
+//                    5-minute score = 100 x app category factor x activity factor (keys + mouse events + scroll notches)
+//                    No buckets = no number (null), never productive time / online time
 //   Attendance %   = days present / working days x 100        (working days exclude week-offs, holidays and, by setting, approved leave)
 //   Capacity       = min(100, online hours / expected hours x 100)   expected = completed working days x shift hours (Saturday: setting)
 //   Performance    = (Capacity + Productivity) / 2
@@ -8,7 +10,7 @@
 // All dates are IST calendar days (YYYY-MM-DD).
 
 import { dayFlags, istMinuteOfDay, shiftFor, toMin } from './shift.ts'
-import { summarizeBuckets, type BucketRow } from './scoring.ts'
+import { hasBuckets, prodPctOrNull, statDen, statNum, type BucketRow } from './scoring.ts'
 import type { BreakRow, DailyStatRow, EmployeeRow, HolidayRow, LeaveRow, PunchRow, SnapshotConfig, TimesheetEntryRow } from './types.ts'
 
 export interface ReportCtx {
@@ -137,28 +139,26 @@ export interface MonthScores {
   attendance: number | null
   capacity: number | null
   performance: number | null
-  bucketScore: number | null
+  /** Hours of 5-minute buckets the productivity figure is based on (0 = no data). */
+  bucketHours: number
   detail: {
-    productiveMin: number; onlineMin: number
+    scoreMin: number; bucketMin: number; onlineMin: number
     presentDays: number; workingDays: number
     onlineHours: number; expectedHours: number
   }
 }
 
-export function monthScores(ctx: ReportCtx, month: string, buckets: BucketRow[] = []): MonthScores {
+export function monthScores(ctx: ReportCtx, month: string): MonthScores {
   const stats = statByDate(ctx)
   const infos = dayInfos(ctx)
   const isCurrent = month === monthOf(ctx.today)
   const last = isCurrent ? ctx.today : monthEnd(month)
   const all = datesBetween(monthStart(month), last)
 
-  let productive = 0, online = 0
-  for (const d of all) {
-    const s = stats.get(d)
-    if (!s || !s.present) continue
-    productive += s.productive_minutes
-    online += onlineMin(s)
-  }
+  const monthStats = all.map((d) => stats.get(d)).filter((s): s is DailyStatRow => !!s && hasBuckets(s))
+  const scoreMin = monthStats.reduce((a, s) => a + statNum(s), 0)
+  const bucketMin = monthStats.reduce((a, s) => a + statDen(s), 0)
+  const online = all.reduce((a, d) => { const s = stats.get(d); return a + (s?.present ? onlineMin(s) : 0) }, 0)
 
   // Attendance: today only counts when the employee is already present, so mornings are not scored as absences.
   const denomDates = all.filter((d) => isWorkingDay(ctx, d) && (d < ctx.today || isPresent(ctx, d, stats, infos)))
@@ -169,17 +169,16 @@ export function monthScores(ctx: ReportCtx, month: string, buckets: BucketRow[] 
   const expected = completed.reduce((a, d) => a + shiftHoursFor(ctx, d), 0)
   const onlineH = all.filter((d) => d < ctx.today).reduce((a, d) => { const s = stats.get(d); return a + (s?.present ? onlineMin(s) / 60 : 0) }, 0)
 
-  const productivity = online > 0 ? (productive / online) * 100 : null
+  const productivity = prodPctOrNull(monthStats)
   const hasData = all.some((d) => stats.has(d) || infos.has(d))
   const attendance = hasData && denomDates.length ? Math.min(100, (presentDays / denomDates.length) * 100) : null
   const capacity = expected > 0 && (online > 0 || onlineH > 0) ? Math.min(100, (onlineH / expected) * 100) : null
-  const parts = [capacity, productivity].filter((x): x is number => x != null)
-  const performance = parts.length ? parts.reduce((a, b) => a + b, 0) / parts.length : null
-  const inMonth = buckets.filter((b) => istDay(b.bucket_start).startsWith(month))
+  // Performance = (capacity + productivity) / 2; without bucket data there is no productivity and so no performance.
+  const performance = productivity == null ? null : capacity == null ? productivity : (capacity + productivity) / 2
   return {
     month, productivity, attendance, capacity, performance,
-    bucketScore: inMonth.length ? summarizeBuckets(inMonth).pct : null,
-    detail: { productiveMin: productive, onlineMin: online, presentDays, workingDays: denomDates.length, onlineHours: onlineH, expectedHours: expected },
+    bucketHours: bucketMin / 60,
+    detail: { scoreMin, bucketMin, onlineMin: online, presentDays, workingDays: denomDates.length, onlineHours: onlineH, expectedHours: expected },
   }
 }
 
@@ -284,8 +283,8 @@ export interface TrendPoint { date: string; label: string; performance: number |
 export function dayScore(s: DailyStatRow | undefined, shiftHours: number) {
   if (!s || !s.present) return null
   const online = onlineMin(s)
-  if (online <= 0) return null
-  const productivity = (s.productive_minutes / online) * 100
+  const productivity = prodPctOrNull([s])
+  if (online <= 0 || productivity == null) return null
   const capacity = shiftHours > 0 ? Math.min(100, (online / 60 / shiftHours) * 100) : productivity
   return { productivity, capacity, performance: (productivity + capacity) / 2, online }
 }
@@ -319,7 +318,8 @@ export const levelOf = (b: Pick<BucketRow, 'score' | 'active_seconds'>): Level =
   b.active_seconds <= 0 ? 0 : Number(b.score) > 75 ? 4 : Number(b.score) >= 50 ? 3 : Number(b.score) >= 25 ? 2 : 1
 export const LEVEL_LABEL: Record<Level, string> = { 4: 'Above 75%', 3: '50-75%', 2: '25-50%', 1: 'Below 25%', 0: 'No activity' }
 
-export interface Segment { type: 'activity' | 'break' | 'offline' | 'manual' | 'worked'; from: number; to: number; level?: Level; score?: number; app?: string; label?: string }
+export interface BucketDetail { keys: number; mouse: number; scroll: number; activeSeconds: number; idleSeconds: number }
+export interface Segment { type: 'activity' | 'break' | 'offline' | 'manual' | 'worked'; from: number; to: number; level?: Level; score?: number; app?: string; label?: string; detail?: BucketDetail }
 export interface DayTimeline { date: string; kind: DayKind; label: string; segments: Segment[]; markers: { at: number; type: 'in' | 'out'; time: string }[]; hasBuckets: boolean }
 
 const minuteOfDay = (iso: string) => istMinuteOfDay(iso)
@@ -334,7 +334,7 @@ export function dayTimeline(ctx: ReportCtx, date: string, buckets: BucketRow[], 
   for (const b of mine) {
     const from = minuteOfDay(b.bucket_start)
     covered.add(Math.floor(from / 5))
-    segments.push({ type: 'activity', from, to: from + 5, level: levelOf(b), score: Number(b.score), app: topApp(b) })
+    segments.push({ type: 'activity', from, to: from + 5, level: levelOf(b), score: Number(b.score), app: topApp(b), detail: { keys: b.keystrokes, mouse: b.mouse_events, scroll: b.scroll_count ?? 0, activeSeconds: b.active_seconds, idleSeconds: b.idle_seconds } })
   }
   const nowMin = date === istDay(ctx.now) ? minuteOfDay(ctx.now) : null
   const breaks = ctx.breaks.filter((b) => istDay(b.break_start) === date).map((b) => ({ from: minuteOfDay(b.break_start), to: b.break_end ? minuteOfDay(b.break_end) : (nowMin ?? minuteOfDay(b.break_start) + 1) }))
@@ -394,13 +394,13 @@ export function highlights(ctx: ReportCtx, dates: string[], buckets: BucketRow[]
   if (late.length >= 2) out.push({ tone: 'bad', title: 'Frequent late logins', detail: `${late.length} late logins: ${late.map((x) => `${shortDate(x.d)} (+${x.f.lateMin}m)`).join(', ')}` })
   else if (late.length === 1) out.push({ tone: 'warn', title: 'Late login', detail: `${shortDate(late[0].d)}: ${late[0].f.lateMin} min after the shift start` })
 
-  let prod = 0, online = 0
-  for (const d of dates) { const s = stats.get(d); if (s?.present) { prod += s.productive_minutes; online += onlineMin(s) } }
-  if (online > 0) {
-    const pct = (prod / online) * 100
+  const weekStats = dates.map((d) => stats.get(d)).filter((s): s is DailyStatRow => !!s && hasBuckets(s))
+  const pct = prodPctOrNull(weekStats)
+  if (pct != null) {
+    const based = `average 5-minute score ${pct.toFixed(0)}% over ${fmtH(weekStats.reduce((a, s) => a + statDen(s), 0))} of tracked data`
     out.push(pct >= target
-      ? { tone: 'good', title: `High productivity vs ${target}% benchmark`, detail: `${pct.toFixed(0)}% - ${fmtH(prod)} productive of ${fmtH(online)} online` }
-      : { tone: pct >= target - 15 ? 'warn' : 'bad', title: `Below the ${target}% benchmark`, detail: `${pct.toFixed(0)}% - ${fmtH(prod)} productive of ${fmtH(online)} online` })
+      ? { tone: 'good', title: `High productivity vs ${target}% benchmark`, detail: based }
+      : { tone: pct >= target - 15 ? 'warn' : 'bad', title: `Below the ${target}% benchmark`, detail: based })
   }
 
   const early = flags.filter((x) => x.f.early)
@@ -433,7 +433,8 @@ export function alerts(ctx: ReportCtx, buckets: BucketRow[]): Insight[] {
   const stats = statByDate(ctx)
   for (const d of datesBetween(addDays(ctx.today, -7), addDays(ctx.today, -1)).reverse()) {
     const s = stats.get(d)
-    if (s?.present && onlineMin(s) >= 120 && (s.productive_minutes / onlineMin(s)) * 100 < 50) out.push({ tone: 'warn', title: 'Low productivity day', detail: `${shortDate(d)}: ${((s.productive_minutes / onlineMin(s)) * 100).toFixed(0)}% over ${fmtH(onlineMin(s))} online.` })
+    const dayPct = s && statDen(s) >= 120 ? prodPctOrNull([s]) : null
+    if (dayPct != null && dayPct < 50) out.push({ tone: 'warn', title: 'Low productivity day', detail: `${shortDate(d)}: average 5-minute score ${dayPct.toFixed(0)}% over ${fmtH(statDen(s!))} of tracked data.` })
     if (infos.get(d)?.missingOut) out.push({ tone: 'warn', title: 'Missing punch-out', detail: `${shortDate(d)}: no punch-out was recorded.` })
   }
   return out
@@ -463,14 +464,14 @@ export function teamRank(ctxs: ReportCtx[], empId: string, month: string) {
 
 // ------------------------------------------------------------------------------------------------ productivity tab helpers
 export function hourly(buckets: BucketRow[]) {
-  const hours = Array.from({ length: 24 }, (_, hour) => ({ hour, keystrokes: 0, mouse: 0, activeMin: 0, idleMin: 0, scoreSum: 0, tracked: 0 }))
+  const hours = Array.from({ length: 24 }, (_, hour) => ({ hour, keystrokes: 0, mouse: 0, scroll: 0, activeMin: 0, idleMin: 0, scoreSum: 0, tracked: 0 }))
   const heat = new Map<string, number[]>()
   const cnt = new Map<string, number[]>()
   for (const b of buckets) {
     const m = minuteOfDay(b.bucket_start)
     const h = Math.floor(m / 60)
     const row = hours[h]
-    row.keystrokes += b.keystrokes; row.mouse += b.mouse_events
+    row.keystrokes += b.keystrokes; row.mouse += b.mouse_events; row.scroll += b.scroll_count ?? 0
     row.activeMin += b.active_seconds / 60; row.idleMin += b.idle_seconds / 60
     const t = b.active_seconds + b.idle_seconds
     row.scoreSum += Number(b.score) * t; row.tracked += t

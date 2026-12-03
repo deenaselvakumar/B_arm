@@ -14,7 +14,12 @@ const segClass = (s: Segment) =>
 
 const tip = (s: Segment) => {
   const range = `${hhmmText(s.from)} - ${hhmmText(s.to)}`
-  if (s.type === 'activity') return [range, s.app ? `App: ${s.app}` : 'No app', `Score: ${Math.round(s.score ?? 0)}% (${LEVEL_LABEL[(s.level ?? 0) as Level]})`]
+  if (s.type === 'activity') {
+    const d = s.detail
+    return [range, s.app ? `App: ${s.app}` : 'No app',
+      ...(d ? [`Keys: ${d.keys} · Mouse: ${d.mouse} · Scroll: ${d.scroll}`] : []),
+      `Score: ${Math.round(s.score ?? 0)}% (${LEVEL_LABEL[(s.level ?? 0) as Level]})${d && d.activeSeconds <= 0 ? ' · idle' : ''}`]
+  }
   if (s.type === 'break') return [range, 'Break']
   if (s.type === 'offline') return [range, 'Offline (punched in, no agent data)']
   if (s.type === 'manual') return [range, `Manual time: ${s.label ?? ''}`]
@@ -46,7 +51,7 @@ export default function WeekTimeline({ ctx, buckets }: { ctx: ReportCtx; buckets
 
   return (
     <Card testId="week-timeline" title={<span className="flex items-center gap-2">Daily Timeline
-      <InfoTip label="Daily Timeline">Each bar is a 5-minute bucket coloured by its activity score (productive share × input activity). Triangles mark punch-in (green) and punch-out (red). Hatched orange = break, hatched pink = punched in but no agent data, solid orange = manual time.</InfoTip></span>}
+      <InfoTip label="Daily Timeline">Each bar is a 5-minute bucket coloured by its 5-minute score (app category x keys + mouse events + scroll notches); hover for the breakdown. Triangles mark punch-in (green) and punch-out (red). Hatched orange = break, hatched pink = punched in but no agent data, solid orange = manual time.</InfoTip></span>}
       actions={<>
         <button type="button" aria-label="Previous week" disabled={back >= MAX_WEEKS_BACK} onClick={() => setBack(back + 1)} className="p-1.5 rounded-lg border border-gray-200 hover:bg-indigo-50 disabled:opacity-40"><ChevronLeft className="w-4 h-4" /></button>
         <span className="text-sm text-gray-700 px-2" data-testid="timeline-range">{range}</span>

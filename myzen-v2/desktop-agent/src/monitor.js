@@ -1,6 +1,6 @@
 const { randomUUID } = require('crypto')
 const { categorize, toHost } = require('./rules')
-const { bucketStart, BUCKET_MS, summarize, addToBucket } = require('./buckets')
+const { bucketStart, BUCKET_MS, summarize, addToBucket, scoreBucket, DEFAULT_SCORING } = require('./buckets')
 
 const ROTATE_MS = 5 * 60 * 1000 // close/reopen long sessions so they sync to the portal while still in progress
 const MIN_SESSION_MS = 1000
@@ -8,11 +8,12 @@ const MIN_SESSION_MS = 1000
 // Samples the foreground app + idle timer. It records only while the employee is punched in and not on a
 // break, so nothing is observed off the clock.
 class ActivityMonitor {
-  constructor({ store, source, getRules, getIdleThreshold, now = () => Date.now(), checkIntervalMs = 5000 }) {
+  constructor({ store, source, getRules, getIdleThreshold, getScoring = () => DEFAULT_SCORING, now = () => Date.now(), checkIntervalMs = 5000 }) {
     this.store = store
     this.source = source
     this.getRules = getRules
     this.getIdleThreshold = getIdleThreshold
+    this.getScoring = getScoring
     this.now = now
     this.current = null
     this.timer = null
@@ -131,9 +132,8 @@ class ActivityMonitor {
     return { day, count: rows.length, byCategory, topApps, logs: rows }
   }
 
-  // Minutes for one day. With 5-minute buckets (the normal case) productivity is the time-weighted average of the
-  // bucket scores (see buckets.js); a day recorded by an older agent has only sessions, so it falls back to
-  // productive time / online time.
+  // Minutes for one day. Productivity is the time-weighted average of the 5-minute bucket scores (see buckets.js);
+  // a day without buckets has minutes but no percentage (pct = null).
   getStats(day = this.store.dayOf(this.now())) {
     const r = Math.round
     const breaks = this.store.data.breaks
@@ -141,12 +141,12 @@ class ActivityMonitor {
       .reduce((a, b) => a + (b.minutes ?? Math.max(0, ((b.end ?? this.now()) - b.start) / 60000)), 0)
     const buckets = this.store.bucketsForDay(day)
     if (buckets.length) {
-      const m = summarize(buckets)
+      const m = summarize(buckets, this.getScoring())
       return {
         date: day, online: r(m.trackedSeconds / 60), active: r(m.activeSeconds / 60), productive: r(m.productiveSeconds / 60),
         unproductive: r(m.unproductiveSeconds / 60), idle: r(m.idleSeconds / 60), breaks: r(breaks), pct: m.pct,
         scored: true, bucketMinutes: +(m.trackedSeconds / 60).toFixed(2), scoreMinutes: +(m.scoreSeconds / 60).toFixed(2),
-        keystrokes: m.keystrokes, mouseEvents: m.mouseEvents,
+        keystrokes: m.keystrokes, mouseEvents: m.mouseEvents, scrollCount: m.scrollCount,
       }
     }
     const rows = this.store.data.sessions
@@ -161,17 +161,16 @@ class ActivityMonitor {
     const unproductive = min((x) => x.active && x.cat === 'unproductive')
     return {
       date: day, online: r(online), active: r(active), productive: r(productive), unproductive: r(unproductive),
-      idle: r(online - active), breaks: r(breaks), pct: online > 0 ? +((productive / online) * 100).toFixed(2) : 0,
+      idle: r(online - active), breaks: r(breaks), pct: null, // no 5-minute buckets recorded: there is no score (never productive / online)
       scored: false,
     }
   }
 
   // 5-minute timeline for the agent window / diagnostics: [{ start, score, keys, mouse, idle }].
   getTimeline(day = this.store.dayOf(this.now())) {
-    const { scoreBucket } = require('./buckets')
     return this.store.bucketsForDay(day).map((b) => {
-      const s = scoreBucket(b)
-      return { start: b.start, score: s.score, tracked: s.trackedSeconds, keys: b.keys, mouse: b.mouse, idle: s.idleBucket }
+      const s = scoreBucket(b, this.getScoring())
+      return { start: b.start, score: s.score, tracked: s.trackedSeconds, keys: b.keys, mouse: b.mouse, scroll: b.scroll || 0, idle: s.idleBucket }
     })
   }
 }

@@ -14,6 +14,11 @@ export const TONE_BAR: Record<Tone, string> = { green: '#16a34a', amber: '#d9770
 export const INDIGO = '#6366f1'
 
 export const pctText = (v: number | null | undefined, digits = 0) => (v == null ? '-' : `${v.toFixed(digits)}%`)
+export const NO_DATA = 'No data'
+/** Percentage, or "No data" when there are no 5-minute buckets behind it. */
+export const scoreText = (v: number | null | undefined, digits = 0) => (v == null ? NO_DATA : `${v.toFixed(digits)}%`)
+/** "Based on 12.5 h of 5-minute data" / "No 5-minute data". */
+export const basedOnText = (hours: number) => (hours > 0 ? `Based on ${hours >= 10 ? hours.toFixed(0) : hours.toFixed(1)} h of 5-minute data` : 'No 5-minute data')
 export const hoursText = (min: number) => `${Math.floor(min / 60)}h ${String(Math.round(min % 60)).padStart(2, '0')}m`
 export const hhmmText = (mins: number) => `${String(Math.floor(mins / 60) % 24).padStart(2, '0')}:${String(Math.round(mins % 60)).padStart(2, '0')}`
 export const clock12 = (mins: number) => { const h = Math.floor(mins / 60) % 24; return `${h % 12 || 12}${h >= 12 ? 'pm' : 'am'}` }

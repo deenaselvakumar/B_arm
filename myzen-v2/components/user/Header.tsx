@@ -7,7 +7,7 @@ import { shiftFor } from '@/lib/shift'
 import { agoText, lastActive, monthOf, monthScores, scoreTone, wellness, wellnessTone, type ReportCtx } from '@/lib/userReport'
 import type { BucketRow } from '@/lib/scoring'
 import type { Snapshot } from '@/lib/types'
-import { InfoTip, TONE_TEXT, WELLNESS_CHIP, hoursText, pctText, stampIST } from './ui'
+import { InfoTip, NO_DATA, TONE_TEXT, WELLNESS_CHIP, basedOnText, pctText, stampIST } from './ui'
 
 const ring: Record<string, string> = { green: 'border-green-500', amber: 'border-amber-500', red: 'border-red-500', gray: 'border-gray-300' }
 
@@ -49,11 +49,11 @@ function Switcher({ team, current, onSwitch }: { team: ReportCtx[]; current: Rep
   )
 }
 
-function Score({ label, value, tone, tip, sub, testId }: { label: string; value: number | null; tone: 'green' | 'amber' | 'red'; tip: React.ReactNode; sub?: string; testId: string }) {
+function Score({ label, value, tone, tip, sub, testId, empty = '-' }: { label: string; value: number | null; tone: 'green' | 'amber' | 'red'; tip: React.ReactNode; sub?: string; testId: string; empty?: string }) {
   return (
     <div className="flex items-center gap-3" data-testid={testId}>
       <div className={`w-14 h-14 rounded-full border-4 ${value == null ? ring.gray : ring[tone]} flex items-center justify-center`}>
-        <span className={`text-sm font-bold ${value == null ? 'text-gray-500' : TONE_TEXT[tone]}`} data-testid={`${testId}-value`}>{pctText(value)}</span>
+        <span className={`${value == null && empty.length > 3 ? 'text-[10px] leading-tight text-center' : 'text-sm'} font-bold ${value == null ? 'text-gray-500' : TONE_TEXT[tone]}`} data-testid={`${testId}-value`}>{value == null ? empty : pctText(value)}</span>
       </div>
       <div>
         <p className="text-sm font-medium text-gray-900 flex items-center gap-1">{label}<InfoTip label={label}>{tip}</InfoTip></p>
@@ -65,7 +65,7 @@ function Score({ label, value, tone, tip, sub, testId }: { label: string; value:
 
 export default function Header({ snap, ctx, team, buckets, onSwitch, onBack }: { snap: Snapshot; ctx: ReportCtx; team: ReportCtx[]; buckets: BucketRow[]; onSwitch: (id: string) => void; onBack: () => void }) {
   const month = monthOf(ctx.today)
-  const sc = useMemo(() => monthScores(ctx, month, buckets), [ctx, month, buckets])
+  const sc = useMemo(() => monthScores(ctx, month), [ctx, month])
   const w = useMemo(() => wellness(ctx), [ctx])
   const latest = snap.latest.find((s) => s.employee_id === ctx.emp.id)
   const la = useMemo(() => lastActive(ctx, buckets, latest?.end_time ?? null), [ctx, buckets, latest])
@@ -102,14 +102,14 @@ export default function Header({ snap, ctx, team, buckets, onSwitch, onBack }: {
       </div>
 
       <div className="mt-5 pt-4 border-t border-gray-100 flex flex-wrap items-center gap-x-8 gap-y-4">
-        <Score testId="score-productivity" label="Productivity" value={sc.productivity} tone={scoreTone(sc.productivity)}
-          sub={sc.bucketScore != null ? `This month · 5-min score avg ${sc.bucketScore.toFixed(0)}%` : 'This month'}
-          tip={<>Productivity % = productive time ÷ online time × 100 (this month).<br />Online time = productive + neutral + unproductive + idle.<br /><b>Now: {hoursText(d.productiveMin)} ÷ {hoursText(d.onlineMin)}</b><br />The secondary line is the average of the 5-minute activity scores.</>} />
+        <Score testId="score-productivity" label="Productivity" value={sc.productivity} tone={scoreTone(sc.productivity)} empty={NO_DATA}
+          sub={`This month · ${basedOnText(sc.bucketHours)}`}
+          tip={<>Productivity % = average of 5-minute scores. Each 5-min score = app category x activity (keys typed + mouse events + scroll notches). Idle 5-min blocks score 0.<br />Category: productive {ctx.config.scoring.weights.productive}, neutral {ctx.config.scoring.weights.neutral}, unproductive {ctx.config.scoring.weights.unproductive}. Activity is full at {ctx.config.scoring.fullEventsPerMin} inputs a minute ({ctx.config.scoring.fullEventsPerMin * 5} in 5 minutes). Time-weighted over tracked 5-minute blocks this month.<br /><b>Now: {sc.productivity == null ? 'no 5-minute data' : `${pctText(sc.productivity, 1)} from ${sc.bucketHours.toFixed(1)}h of data`}</b></>} />
         <Score testId="score-attendance" label="Attendance" value={sc.attendance} tone={scoreTone(sc.attendance)}
           tip={<>Attendance % = days present ÷ working days × 100 (this month).<br />Working days exclude week-offs (organisation setting, plus this employee&apos;s own), holidays{ctx.config.leaveExcluded ? ' and approved leave' : ''}. Today only counts once punched in.<br /><b>Now: {d.presentDays} ÷ {d.workingDays}</b></>} />
-        <Score testId="score-performance" label="Performance" value={sc.performance} tone={scoreTone(sc.performance)}
-          sub={sc.capacity != null ? `Capacity ${sc.capacity.toFixed(0)}% · Productivity ${pctText(sc.productivity)}` : 'This month'}
-          tip={<>Performance = (Capacity score + Productivity score) ÷ 2 (this month).<br />Capacity score = min(100, online hours ÷ expected hours × 100). Expected hours = completed working days × shift hours ({shiftH}h, Saturday {ctx.config.saturdayHours}h).<br /><b>Now: ({pctText(sc.capacity)} + {pctText(sc.productivity)}) ÷ 2</b> ({d.onlineHours.toFixed(1)}h of {d.expectedHours.toFixed(1)}h expected). Same figure as the Performance Summary tab.</>} />
+        <Score testId="score-performance" label="Performance" value={sc.performance} tone={scoreTone(sc.performance)} empty={NO_DATA}
+          sub={sc.productivity == null ? 'No 5-minute data' : sc.capacity != null ? `Capacity ${sc.capacity.toFixed(0)}% · Productivity ${pctText(sc.productivity)}` : 'This month'}
+          tip={<>Performance = (Capacity score + Productivity score) ÷ 2 (this month); Productivity score = average of 5-minute scores.<br />Capacity score = min(100, online hours ÷ expected hours × 100). Expected hours = completed working days × shift hours ({shiftH}h, Saturday {ctx.config.saturdayHours}h).<br /><b>Now: ({pctText(sc.capacity)} + {pctText(sc.productivity)}) ÷ 2</b> ({d.onlineHours.toFixed(1)}h of {d.expectedHours.toFixed(1)}h expected). Same figure as the Performance Summary tab.</>} />
         <div className="flex items-center gap-2" data-testid="wellness">
           <span className={`px-3 py-1 rounded-full text-xs font-bold tracking-wide ${WELLNESS_CHIP[w.status]}`} data-testid="wellness-badge">{w.status}</span>
           <InfoTip label="Wellness" align="right">
