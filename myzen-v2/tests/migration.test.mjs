@@ -1,3 +1,4 @@
+import { fileURLToPath } from 'node:url'
 // Applies the real SQL files in PGlite: upgrade path (001 -> 002 on a populated DB), idempotency, fresh schema.sql,
 // retention functions, consent, privileges.
 import test from 'node:test'
@@ -7,7 +8,7 @@ import { execFileSync } from 'node:child_process'
 import { PGlite } from '@electric-sql/pglite'
 import { pgcrypto } from '@electric-sql/pglite/contrib/pgcrypto'
 
-const sqlDir = new URL('../supabase/', import.meta.url).pathname
+const sqlDir = fileURLToPath(new URL('../supabase/', import.meta.url))
 const read = (f) => readFileSync(sqlDir + f, 'utf8')
 
 async function newDb() {
@@ -22,7 +23,7 @@ const q = async (db, sql, p) => (await db.query(sql, p)).rows
 const as = async (db, role, fn) => { await db.exec(`set role ${role}`); try { return await fn() } finally { await db.exec('reset role') } }
 
 test('schema.sql is in sync with the migrations', () => {
-  execFileSync(process.execPath, ['scripts/build-schema.mjs', '--check'], { cwd: new URL('..', import.meta.url).pathname })
+  execFileSync(process.execPath, ['scripts/build-schema.mjs', '--check'], { cwd: fileURLToPath(new URL('..', import.meta.url)) })
 })
 
 test('upgrade: 002 on a populated 001 database keeps every row, and re-running changes nothing', async () => {

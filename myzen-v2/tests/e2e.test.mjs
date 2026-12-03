@@ -1,3 +1,4 @@
+import { fileURLToPath } from 'node:url'
 // End-to-end: real schema.sql/seed.sql (PGlite) + built Next portal (`next start`) + real desktop-agent core.
 // Run `npm run build` first, then `npm run e2e`.
 import test from 'node:test'
@@ -31,7 +32,7 @@ function agent(extra = {}) {
 test.before(async () => {
   shim = await startShim({ port: 4020 })
   next = spawn(process.execPath, ['node_modules/next/dist/bin/next', 'start', '-p', '3200'], {
-    cwd: new URL('..', import.meta.url).pathname,
+    cwd: fileURLToPath(new URL('..', import.meta.url)),
     env: { ...process.env, NEXT_PUBLIC_SUPABASE_URL: shim.url, SUPABASE_SERVICE_ROLE_KEY: SERVICE_KEY, SESSION_SECRET: 'e2e-secret', LOGIN_RATE_LIMIT: '1000', CRON_SECRET: 'cron-e2e-secret' },
     stdio: 'ignore',
   })
