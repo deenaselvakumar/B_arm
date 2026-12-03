@@ -1,0 +1,375 @@
+{
+ "fullEventsPerMin": 15,
+ "vectors": [
+  {
+   "name": "all productive and typing",
+   "bucket": {
+    "appMs": {},
+    "keys": 300,
+    "mouse": 60,
+    "activeMs": 300000,
+    "idleMs": 0,
+    "prodMs": 300000,
+    "neutMs": 0,
+    "unprodMs": 0,
+    "inputTracked": true
+   },
+   "expected": {
+    "score": 100,
+    "idleBucket": false
+   }
+  },
+  {
+   "name": "all neutral",
+   "bucket": {
+    "appMs": {},
+    "keys": 300,
+    "mouse": 60,
+    "activeMs": 300000,
+    "idleMs": 0,
+    "prodMs": 0,
+    "neutMs": 300000,
+    "unprodMs": 0,
+    "inputTracked": true
+   },
+   "expected": {
+    "score": 50,
+    "idleBucket": false
+   }
+  },
+  {
+   "name": "all unproductive",
+   "bucket": {
+    "appMs": {},
+    "keys": 300,
+    "mouse": 60,
+    "activeMs": 300000,
+    "idleMs": 0,
+    "prodMs": 0,
+    "neutMs": 0,
+    "unprodMs": 300000,
+    "inputTracked": true
+   },
+   "expected": {
+    "score": 0,
+    "idleBucket": false
+   }
+  },
+  {
+   "name": "productive app but no input at all is an idle bucket",
+   "bucket": {
+    "appMs": {},
+    "keys": 0,
+    "mouse": 0,
+    "activeMs": 300000,
+    "idleMs": 0,
+    "prodMs": 300000,
+    "neutMs": 0,
+    "unprodMs": 0,
+    "inputTracked": true
+   },
+   "expected": {
+    "score": 0,
+    "idleBucket": true
+   }
+  },
+  {
+   "name": "light input scales the score (3 events/min of 15)",
+   "bucket": {
+    "appMs": {},
+    "keys": 10,
+    "mouse": 5,
+    "activeMs": 300000,
+    "idleMs": 0,
+    "prodMs": 300000,
+    "neutMs": 0,
+    "unprodMs": 0,
+    "inputTracked": true
+   },
+   "expected": {
+    "score": 20,
+    "idleBucket": false
+   }
+  },
+  {
+   "name": "half productive, half idle seconds",
+   "bucket": {
+    "appMs": {},
+    "keys": 100,
+    "mouse": 0,
+    "activeMs": 150000,
+    "idleMs": 150000,
+    "prodMs": 150000,
+    "neutMs": 0,
+    "unprodMs": 0,
+    "inputTracked": true
+   },
+   "expected": {
+    "score": 50,
+    "idleBucket": false
+   }
+  },
+  {
+   "name": "equal thirds productive/neutral/unproductive",
+   "bucket": {
+    "appMs": {},
+    "keys": 300,
+    "mouse": 30,
+    "activeMs": 300000,
+    "idleMs": 0,
+    "prodMs": 100000,
+    "neutMs": 100000,
+    "unprodMs": 100000,
+    "inputTracked": true
+   },
+   "expected": {
+    "score": 50,
+    "idleBucket": false
+   }
+  },
+  {
+   "name": "partial bucket is scored on its own tracked time",
+   "bucket": {
+    "appMs": {},
+    "keys": 15,
+    "mouse": 0,
+    "activeMs": 60000,
+    "idleMs": 0,
+    "prodMs": 60000,
+    "neutMs": 0,
+    "unprodMs": 0,
+    "inputTracked": true
+   },
+   "expected": {
+    "score": 100,
+    "idleBucket": false
+   }
+  },
+  {
+   "name": "input not countable: category share only (productive)",
+   "bucket": {
+    "appMs": {},
+    "keys": 0,
+    "mouse": 0,
+    "activeMs": 300000,
+    "idleMs": 0,
+    "prodMs": 300000,
+    "neutMs": 0,
+    "unprodMs": 0,
+    "inputTracked": false
+   },
+   "expected": {
+    "score": 100,
+    "idleBucket": false
+   }
+  },
+  {
+   "name": "input not countable: category share only (neutral)",
+   "bucket": {
+    "appMs": {},
+    "keys": 0,
+    "mouse": 0,
+    "activeMs": 300000,
+    "idleMs": 0,
+    "prodMs": 0,
+    "neutMs": 300000,
+    "unprodMs": 0,
+    "inputTracked": false
+   },
+   "expected": {
+    "score": 50,
+    "idleBucket": false
+   }
+  },
+  {
+   "name": "input not countable and fully idle",
+   "bucket": {
+    "appMs": {},
+    "keys": 0,
+    "mouse": 0,
+    "activeMs": 0,
+    "idleMs": 300000,
+    "prodMs": 0,
+    "neutMs": 0,
+    "unprodMs": 0,
+    "inputTracked": false
+   },
+   "expected": {
+    "score": 0,
+    "idleBucket": true
+   }
+  },
+  {
+   "name": "nothing tracked",
+   "bucket": {
+    "appMs": {},
+    "keys": 0,
+    "mouse": 0,
+    "activeMs": 0,
+    "idleMs": 0,
+    "prodMs": 0,
+    "neutMs": 0,
+    "unprodMs": 0,
+    "inputTracked": true
+   },
+   "expected": {
+    "score": 0,
+    "idleBucket": true
+   }
+  },
+  {
+   "name": "scroll notches alone count as input (75 notches in 5 min = fully active)",
+   "bucket": {
+    "appMs": {},
+    "keys": 0,
+    "mouse": 0,
+    "activeMs": 300000,
+    "idleMs": 0,
+    "prodMs": 300000,
+    "neutMs": 0,
+    "unprodMs": 0,
+    "inputTracked": true,
+    "scroll": 75
+   },
+   "expected": {
+    "score": 100,
+    "idleBucket": false
+   }
+  },
+  {
+   "name": "keys + mouse + scroll are added together (20 + 15 + 5 = 40 events = 8/min of 15)",
+   "bucket": {
+    "appMs": {},
+    "keys": 20,
+    "mouse": 15,
+    "activeMs": 300000,
+    "idleMs": 0,
+    "prodMs": 300000,
+    "neutMs": 0,
+    "unprodMs": 0,
+    "inputTracked": true,
+    "scroll": 5
+   },
+   "expected": {
+    "score": 53.33,
+    "idleBucket": false
+   }
+  },
+  {
+   "name": "scrolling in an unproductive app scores 0 but is not an idle bucket",
+   "bucket": {
+    "appMs": {},
+    "keys": 0,
+    "mouse": 0,
+    "activeMs": 300000,
+    "idleMs": 0,
+    "prodMs": 0,
+    "neutMs": 0,
+    "unprodMs": 300000,
+    "inputTracked": true,
+    "scroll": 200
+   },
+   "expected": {
+    "score": 0,
+    "idleBucket": false
+   }
+  },
+  {
+   "name": "a bucket whose only input is scrolling is not idle",
+   "bucket": {
+    "appMs": {},
+    "keys": 0,
+    "mouse": 0,
+    "activeMs": 300000,
+    "idleMs": 0,
+    "prodMs": 0,
+    "neutMs": 300000,
+    "unprodMs": 0,
+    "inputTracked": true,
+    "scroll": 75
+   },
+   "expected": {
+    "score": 50,
+    "idleBucket": false
+   }
+  },
+  {
+   "name": "configured weights and threshold (neutral 0.8, 10 events/min)",
+   "bucket": {
+    "appMs": {},
+    "keys": 40,
+    "mouse": 0,
+    "activeMs": 300000,
+    "idleMs": 0,
+    "prodMs": 0,
+    "neutMs": 300000,
+    "unprodMs": 0,
+    "inputTracked": true,
+    "scroll": 10
+   },
+   "expected": {
+    "score": 80,
+    "idleBucket": false
+   },
+   "config": {
+    "weights": {
+     "productive": 1,
+     "neutral": 0.8,
+     "unproductive": 0.2
+    },
+    "fullEventsPerMin": 10
+   }
+  },
+  {
+   "name": "configured weights: unproductive 0.2",
+   "bucket": {
+    "appMs": {},
+    "keys": 40,
+    "mouse": 0,
+    "activeMs": 300000,
+    "idleMs": 0,
+    "prodMs": 0,
+    "neutMs": 0,
+    "unprodMs": 300000,
+    "inputTracked": true,
+    "scroll": 10
+   },
+   "expected": {
+    "score": 20,
+    "idleBucket": false
+   },
+   "config": {
+    "weights": {
+     "productive": 1,
+     "neutral": 0.8,
+     "unproductive": 0.2
+    },
+    "fullEventsPerMin": 10
+   }
+  }
+ ],
+ "day": {
+  "scores": [
+   100,
+   50,
+   0
+  ],
+  "trackedSeconds": [
+   300,
+   300,
+   300
+  ],
+  "expectedPct": 50,
+  "weightedExample": {
+   "scores": [
+    100,
+    0
+   ],
+   "trackedSeconds": [
+    300,
+    100
+   ],
+   "expectedPct": 75
+  }
+ }
+}
