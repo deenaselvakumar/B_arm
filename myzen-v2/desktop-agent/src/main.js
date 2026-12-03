@@ -5,6 +5,8 @@ const { listen } = require('./server')
 const { RealSource, SimulatedSource } = require('./sources')
 
 process.on('unhandledRejection', (e) => console.error('[agent] unhandled rejection:', e))
+// Black/empty window on some GPUs/drivers (and under Device Guard policies): this small status window does not need the GPU.
+if (process.env.MYZEN_GPU !== '1') app.disableHardwareAcceleration()
 const simulate = process.argv.includes('--simulate')
 const startHidden = process.argv.includes('--hidden')
 let win = null
@@ -54,7 +56,13 @@ function createWindow(port) {
     width: 400, height: 680, minWidth: 360, minHeight: 560, title: 'MyZenV2', autoHideMenuBar: true, show: !startHidden,
     webPreferences: { contextIsolation: true, nodeIntegration: false, sandbox: true },
   })
-  win.loadURL(`http://127.0.0.1:${port}/ui`)
+  const url = `http://127.0.0.1:${port}/ui`
+  let tries = 0
+  const load = () => win.loadURL(url).catch(() => {})
+  win.webContents.on('did-fail-load', (_e, code, _d, _u, isMain) => { if (isMain && code !== -3 && tries++ < 20) setTimeout(load, 500) })
+  win.webContents.on('render-process-gone', () => { if (!win.isDestroyed()) setTimeout(load, 500) })
+  win.webContents.on('did-finish-load', () => { if (!win.isDestroyed()) win.setBackgroundColor('#1c1c1e') })
+  load()
   win.webContents.setWindowOpenHandler(({ url }) => { shell.openExternal(url); return { action: 'deny' } })
   win.on('close', (e) => {
     if (!quitting) { e.preventDefault(); win.hide() }
