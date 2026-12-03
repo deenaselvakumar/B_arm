@@ -3,7 +3,7 @@ const path = require('path')
 const { randomUUID } = require('crypto')
 const { EventEmitter } = require('events')
 const { bucketStart, emptyBucket } = require('./buckets')
-const { buildClock, workingTime } = require('./elapsed')
+const { buildClock, workingTime, dayStartMs, nextMidnightMs } = require('./elapsed')
 
 class RuleError extends Error {
   constructor(message, code = 409) {
@@ -12,7 +12,7 @@ class RuleError extends Error {
   }
 }
 
-const EMPTY = () => ({ session: null, punches: [], breaks: [], timesheet: [], sessions: [], screenshots: [], buckets: {}, demoConsents: {} })
+const EMPTY = () => ({ session: null, punches: [], breaks: [], timesheet: [], sessions: [], screenshots: [], buckets: {}, demoConsents: {}, statsDay: null })
 const RETAIN_MS = 14 * 86400000
 
 // Local source of truth for attendance + activity. Every row carries `synced`; the cloud loop pushes the
@@ -233,17 +233,27 @@ class Store extends EventEmitter {
 
   // Persisted punches and breaks in the compact form the window needs to derive its counters from wall-clock time
   // (see elapsed.js). The window recomputes from this on every render, so nothing lives only in memory.
-  clockData() {
-    return buildClock(this.data.punches, this.data.breaks, this.tz, this.now())
+  clockData(keepDays) {
+    return buildClock(this.data.punches, this.data.breaks, this.tz, this.now(), keepDays)
   }
 
-  // Exact milliseconds worked / on break today (since 00:00 agent time), for the live counters.
-  dayTotals() {
-    const w = workingTime(this.clockData(), this.now())
+  // Any instant inside the local calendar day `day` (YYYY-MM-DD), for any timezone.
+  dayRef(day) {
+    let ref = Date.parse(`${day}T12:00:00Z`)
+    for (let i = 0; i < 8 && this.dayOf(ref) < day; i++) ref += 6 * 3600000
+    for (let i = 0; i < 8 && this.dayOf(ref) > day; i++) ref -= 6 * 3600000
+    return ref
+  }
+
+  // Exact milliseconds worked / on break on one local day (default today, since 00:00 agent time). Every day-scoped
+  // counter starts again at local midnight because it only looks at [00:00, 24:00) of its own day.
+  dayTotals(day = this.dayOf(this.now())) {
+    const w = workingTime(this.clockData(Infinity), this.now(), this.dayRef(day))
     return { workedMs: w.workedMs, breakMs: w.breakMs }
   }
 
-  // Per-day attendance summary shown in the app's timesheet history.
+  // Per-day attendance summary shown in the app's timesheet history. Worked and break minutes are split at local
+  // midnight, so a shift across midnight shows up on both days.
   history(days = 14) {
     const nowMs = this.now()
     const map = new Map()
@@ -251,28 +261,29 @@ class Store extends EventEmitter {
       if (!map.has(d)) map.set(d, { date: d, firstIn: null, lastOut: null, workedMin: 0, breakMin: 0, manual: [], open: false })
       return map.get(d)
     }
-    let inAt = null, inDay = null
+    let inAt = null
     for (const p of this.data.punches) {
       const d = this.dayOf(p.time)
       const r = row(d)
-      if (p.type === 'in' && inAt === null) { inAt = p.time; inDay = d; r.firstIn ??= p.time }
-      else if (p.type === 'out' && inAt !== null) {
-        row(inDay).workedMin += Math.round((p.time - inAt) / 60000)
-        row(inDay).lastOut = p.time
-        inAt = null
-      }
+      if (p.type === 'in' && inAt === null) { inAt = p.time; r.firstIn ??= p.time }
+      else if (p.type === 'out' && inAt !== null) { row(this.dayOf(p.time)).lastOut = p.time; inAt = null }
     }
-    if (inAt !== null) { const r = row(inDay); r.open = true; r.workedMin += Math.round((nowMs - inAt) / 60000) }
-    for (const b of this.data.breaks) {
-      const m = b.minutes ?? Math.round(((b.end ?? nowMs) - b.start) / 60000)
-      row(this.dayOf(b.start)).breakMin += m
+    if (inAt !== null) row(this.dayOf(inAt)).open = true
+    const clock = this.clockData(Infinity)
+    const days_ = new Set([...map.keys()])
+    for (const [s, e] of clock.work) {
+      for (let t = dayStartMs(s, this.tz); t < (e ?? nowMs); t = nextMidnightMs(t, this.tz)) days_.add(this.dayOf(t))
+    }
+    days_.add(this.dayOf(nowMs))
+    for (const d of days_) {
+      const w = workingTime(clock, nowMs, this.dayRef(d))
+      const r = row(d)
+      r.workedMin = Math.round(w.workedMs / 60000)
+      r.breakMin = Math.round(w.breakMs / 60000)
     }
     for (const t of this.data.timesheet) row(t.date).manual.push(t)
     const cutoff = this.dayOf(nowMs - days * 86400000)
-    return [...map.values()]
-      .filter((r) => r.date >= cutoff)
-      .map((r) => ({ ...r, workedMin: Math.max(0, r.workedMin - r.breakMin) }))
-      .sort((a, b) => b.date.localeCompare(a.date))
+    return [...map.values()].filter((r) => r.date >= cutoff).sort((a, b) => b.date.localeCompare(a.date))
   }
 }
 

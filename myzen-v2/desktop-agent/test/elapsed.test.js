@@ -3,7 +3,7 @@ const assert = require('node:assert/strict')
 const fs = require('fs')
 const path = require('path')
 const vm = require('vm')
-const { dayStartMs, buildClock, workingTime } = require('../src/elapsed')
+const { dayStartMs, nextMidnightMs, buildClock, workingTime } = require('../src/elapsed')
 const { makeCore, makeClock, run } = require('./helpers')
 
 const TZ = 'Asia/Kolkata'
@@ -71,8 +71,55 @@ test('odd data does not break the counter: duplicate punches, a stray punch-out,
   const c = clockOf([['out', '2026-10-29T08:00:00'], ['in', '2026-10-29T09:00:00'], ['in', '2026-10-29T09:05:00']], [['2026-10-29T07:00:00', '2026-10-29T07:30:00']], now)
   const w = workingTime(c, now)
   assert.equal(w.workedMs, 3 * HOUR, 'the first punch-in wins')
-  assert.equal(w.breakMs, 30 * MIN); assert.equal(w.workedMs, 3 * HOUR, 'a break before the punch-in is not subtracted from work')
+  assert.equal(w.breakMs, 0, 'a break while punched out counts as neither work nor break time')
   assert.deepEqual(workingTime(null, now), { workedMs: 0, breakMs: 0, punchedIn: false, openSince: null, staleSince: null })
+  const orphan = clockOf([['in', '2026-10-29T09:00:00'], ['out', '2026-10-29T10:00:00']], [['2026-10-29T09:50:00', null]], now)
+  assert.deepEqual(orphan.breaks, [[ist('2026-10-29T09:50:00'), ist('2026-10-29T10:00:00')]], 'an open break stops at the punch-out of its session')
+})
+
+test('day boundaries: next local midnight, also exactly at 00:00 and just before it', () => {
+  assert.equal(nextMidnightMs(ist('2026-12-03T23:59:59.900'), TZ), ist('2026-12-04T00:00:00'))
+  assert.equal(nextMidnightMs(ist('2026-12-04T00:00:00'), TZ), ist('2026-12-05T00:00:00'))
+  assert.equal(nextMidnightMs(ist('2026-12-04T13:47:04'), TZ), ist('2026-12-05T00:00:00'))
+})
+
+test('running across midnight: the counter restarts at 00:00 on its own, yesterday keeps its part', () => {
+  const c = clockOf([['in', '2026-12-03T22:00:00']], [['2026-12-03T23:00:00', '2026-12-03T23:30:00']], ist('2026-12-04T02:00:00'))
+  const at = (t) => workingTime(c, ist(t))
+  assert.equal(at('2026-12-03T23:59:59').workedMs, 90 * MIN - 1000, '22:00-23:59:59 minus the 30 min break')
+  assert.equal(at('2026-12-04T00:00:01').workedMs, 1000, 'one second into the new day')
+  assert.equal(at('2026-12-04T00:00:01').breakMs, 0, 'yesterday\'s break is not in today\'s total')
+  assert.equal(at('2026-12-04T01:30:00').workedMs, 90 * MIN)
+  // yesterday as seen from today: 22:00-24:00 minus the 30 minute break
+  const y = workingTime(c, ist('2026-12-04T01:30:00'), ist('2026-12-03T12:00:00'))
+  assert.deepEqual([y.workedMs, y.breakMs], [90 * MIN, 30 * MIN])
+  assert.equal(at('2026-12-04T00:00:01').staleSince, ist('2026-12-03T22:00:00'), 'open punch older than today is flagged')
+})
+
+test('punched out across midnight: today shows today\'s part, a fresh day shows 0h 0m 0s', () => {
+  const c = clockOf([['in', '2026-12-03T22:00:00'], ['out', '2026-12-04T01:30:00']], [], ist('2026-12-04T13:47:04'))
+  const w = workingTime(c, ist('2026-12-04T13:47:04'))
+  assert.deepEqual([w.workedMs, w.breakMs, w.punchedIn, w.staleSince], [90 * MIN, 0, false, null], 'punched out at 13:47: still today\'s total, no carried time')
+  const next = workingTime(c, ist('2026-12-05T00:00:00'))
+  assert.deepEqual([next.workedMs, next.breakMs], [0, 0], 'the day after: fresh')
+  const all = clockOf([['in', '2026-12-03T09:00:00'], ['out', '2026-12-03T18:00:00']], [['2026-12-03T13:00:00', '2026-12-03T14:00:00']], ist('2026-12-04T00:00:00'))
+  assert.deepEqual([workingTime(all, ist('2026-12-04T00:00:00')).workedMs, workingTime(all, ist('2026-12-04T00:00:00')).breakMs], [0, 0], 'first moment of 4 Dec')
+  assert.deepEqual([workingTime(all, ist('2026-12-04T00:00:00'), ist('2026-12-03T10:00:00')).workedMs], [8 * HOUR], 'and 3 Dec keeps its day')
+})
+
+test('an open punch from several days ago is credited to its first day and today, not to every day in between', () => {
+  const now = ist('2026-12-04T10:00:00')
+  const c = buildClock([{ type: 'in', time: ist('2026-12-01T20:00:00') }], [], TZ, now, Infinity)
+  assert.equal(workingTime(c, now).workedMs, 10 * HOUR)
+  assert.equal(workingTime(c, now).staleSince, ist('2026-12-01T20:00:00'))
+  assert.equal(workingTime(c, now, ist('2026-12-01T12:00:00')).workedMs, 4 * HOUR)
+  assert.equal(workingTime(c, now, ist('2026-12-02T12:00:00')).workedMs, 0)
+  assert.equal(workingTime(c, now, ist('2026-12-03T12:00:00')).workedMs, 0)
+  // punched in again on a later day without ever punching out: the old segment ends at its own midnight
+  const again = buildClock([{ type: 'in', time: ist('2026-12-01T20:00:00') }, { type: 'in', time: ist('2026-12-03T09:00:00') }], [], TZ, now, Infinity)
+  assert.equal(workingTime(again, now, ist('2026-12-01T12:00:00')).workedMs, 4 * HOUR)
+  assert.equal(workingTime(again, now).workedMs, 10 * HOUR)
+  assert.equal(workingTime(again, now).staleSince, ist('2026-12-03T09:00:00'))
 })
 
 test('reload / agent restart mid-session: the persisted store gives the same numbers, including an open break', async () => {

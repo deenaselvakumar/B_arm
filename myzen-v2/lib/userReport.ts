@@ -12,6 +12,7 @@
 import { dayFlags, istMinuteOfDay, shiftFor, toMin } from './shift.ts'
 import { hasBuckets, prodPctOrNull, statDen, statNum, type BucketRow } from './scoring.ts'
 import type { BreakRow, DailyStatRow, EmployeeRow, HolidayRow, LeaveRow, PunchRow, SnapshotConfig, TimesheetEntryRow } from './types.ts'
+import { creditBreaks, creditWork, workSegments } from './workSegments.ts'
 
 export interface ReportCtx {
   today: string
@@ -95,28 +96,18 @@ export function dayInfos(ctx: ReportCtx): Map<string, DayInfo> {
     return days.get(date)!
   }
   const sorted = [...ctx.punches].sort((a, b) => a.punch_time.localeCompare(b.punch_time))
-  const by = new Map<string, PunchRow[]>()
-  for (const p of sorted) by.set(istDay(p.punch_time), [...(by.get(istDay(p.punch_time)) ?? []), p])
-  for (const [date, list] of by) {
+  for (const p of sorted) row(istDay(p.punch_time)).punches.push(p)
+  for (const seg of workSegments(sorted)) {
+    row(istDay(seg.startIso)).firstIn ??= seg.startIso
+    if (seg.endIso) row(istDay(seg.endIso)).lastOut = seg.endIso
+  }
+  for (const [date, c] of creditWork(sorted, nowMs)) {
     const r = row(date)
-    r.punches = list
-    let inAt: number | null = null
-    let worked = 0
-    for (const p of list) {
-      const t = Date.parse(p.punch_time)
-      if (p.punch_type === 'in') {
-        if (inAt === null) { inAt = t; r.firstIn ??= p.punch_time }
-      } else if (inAt !== null) { worked += t - inAt; inAt = null; r.lastOut = p.punch_time }
-    }
-    if (inAt !== null) {
-      if (date === istDay(ctx.now)) { worked += nowMs - inAt; r.open = true } else r.missingOut = true
-    }
-    r.workedMin = Math.round(worked / 60000)
+    r.workedMin = Math.round(c.workedMs / 60000)
+    r.open = c.open
+    r.missingOut = c.missingOut
   }
-  for (const b of ctx.breaks) {
-    const end = b.break_end ? Date.parse(b.break_end) : nowMs
-    row(istDay(b.break_start)).breakMin += b.duration_minutes ?? Math.max(0, Math.round((end - Date.parse(b.break_start)) / 60000))
-  }
+  for (const [date, min] of creditBreaks(ctx.breaks, nowMs)) row(date).breakMin += min
   for (const r of days.values()) r.workedMin = Math.max(0, r.workedMin - r.breakMin)
   return days
 }

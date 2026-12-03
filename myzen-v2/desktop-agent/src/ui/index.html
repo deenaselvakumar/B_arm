@@ -180,7 +180,7 @@
 <!--ELAPSED-->
 <script>
 const $ = (id) => document.getElementById(id)
-const TZ = 'Asia/Kolkata'
+let TZ = 'Asia/Kolkata'
 const VIEWS = ['login', 'consent', 'home', 'logtime', 'logs', 'settings', 'info']
 let st = null
 let view = 'home'
@@ -219,7 +219,32 @@ function show(v) {
   if (view === 'consent') renderConsent()
 }
 
+// Everything shown for "today" starts again at local 00:00. The counters are derived from timestamps, so they roll over
+// by themselves; the tiles (activity logs, productivity, screenshots) come from the agent, so a day change re-fetches them
+// (and blanks the old numbers meanwhile). A timer fires at the next midnight and every tick checks as well, which also
+// covers a laptop that slept through it.
+let shownDay = null
+let midnightTimer = null
+function dayKeyNow() { return Elapsed.dayStartMs(Date.now(), clock?.tz || TZ) }
+function newDayCheck() {
+  const d = dayKeyNow()
+  if (shownDay === null) { shownDay = d; return }
+  if (d === shownDay) return
+  shownDay = d
+  $('logCount').textContent = '0'; $('pct').textContent = 'No data'; $('shotCount').textContent = st?.screenshots?.enabled ? '0' : 'off'
+  ;['logBadge', 'shotBadge'].forEach((id) => $(id).classList.add('hidden'))
+  $('lDate').value = new Date().toLocaleDateString('en-CA', { timeZone: clock?.tz || TZ })
+  if (view === 'logs') loadLogs()
+  refresh()
+}
+function scheduleMidnight() {
+  clearTimeout(midnightTimer)
+  const ms = Elapsed.nextMidnightMs(Date.now(), clock?.tz || TZ) - Date.now() + 500
+  midnightTimer = setTimeout(() => { newDayCheck(); tick(); scheduleMidnight() }, Math.min(ms, 2147483000))
+}
+
 function tick() {
+  newDayCheck()
   if (!clock || (st && !st.employee)) return
   const w = Elapsed.workingTime(clock, Date.now())
   $('timer').textContent = hms(w.workedMs)
@@ -254,6 +279,8 @@ function render() {
   $('idleBar').classList.toggle('hidden', !s.idle?.prompt)
   if (s.idle?.prompt) $('idleText').textContent = `Are you still working? No keyboard or mouse activity since ${t(s.idle.since)}. This time is counted as idle.`
   clock = s.clock
+  if (s.timezone) TZ = s.timezone
+  scheduleMidnight()
   try { localStorage.setItem('myzen.clock', JSON.stringify(clock)) } catch { /* private mode: the agent copy is enough */ }
   const label = !s.punchedIn ? 'Punched out: nothing is recorded' : s.onBreak ? 'On break: not recording' : 'Recording: app and idle time'
   $('rec').className = `rec ${s.tracking ? 'on' : s.onBreak ? 'pause' : ''}`
@@ -376,6 +403,7 @@ $('logForm').addEventListener('submit', (e) => {
 
 $('lDate').value = new Date().toLocaleDateString('en-CA', { timeZone: TZ })
 tick()
+scheduleMidnight()
 refresh().then(() => show(VIEWS.includes(location.hash.slice(1)) ? location.hash.slice(1) : 'home'))
 setInterval(refresh, 5000)
 setInterval(tick, 1000)

@@ -1,5 +1,6 @@
 import type { Category, EmployeeRow, Snapshot } from './types'
 import { dayFlags, shiftFor, type DayFlags, type Shift } from './shift'
+import { creditBreaks, creditWork, workSegments } from './workSegments'
 import { bucketHoursOf, prodPctOf, prodPctOrNull, statNum, statDen } from './scoring'
 
 export { statNum, statDen, prodPctOf, prodPctOrNull, bucketHoursOf }
@@ -69,35 +70,18 @@ export function buildTimesheet(s: Snapshot, empId: string): DayRow[] {
     if (!days.has(date)) days.set(date, { date, firstIn: null, lastOut: null, workedMin: 0, breakMin: 0, open: false, missingOut: false, manual: [], manualHours: 0 })
     return days.get(date)!
   }
-  const byDay = new Map<string, Snapshot['punches']>()
-  for (const p of s.punches.filter((p) => p.employee_id === empId).sort((a, b) => a.punch_time.localeCompare(b.punch_time))) {
-    const d = istDay(p.punch_time)
-    byDay.set(d, [...(byDay.get(d) ?? []), p])
+  const mine = s.punches.filter((p) => p.employee_id === empId).sort((a, b) => a.punch_time.localeCompare(b.punch_time))
+  for (const seg of workSegments(mine)) {
+    row(istDay(seg.startIso)).firstIn ??= seg.startIso
+    if (seg.endIso) row(istDay(seg.endIso)).lastOut = seg.endIso
   }
-  for (const [date, list] of byDay) {
+  for (const [date, c] of creditWork(mine, nowMs)) {
     const r = row(date)
-    let inAt: number | null = null
-    let worked = 0
-    for (const p of list) {
-      const t = Date.parse(p.punch_time)
-      if (p.punch_type === 'in') {
-        if (inAt === null) { inAt = t; r.firstIn ??= p.punch_time }
-      } else if (inAt !== null) {
-        worked += t - inAt
-        inAt = null
-        r.lastOut = p.punch_time
-      }
-    }
-    if (inAt !== null) {
-      if (date === istDay(s.now)) { worked += nowMs - inAt; r.open = true } else r.missingOut = true
-    }
-    r.workedMin = Math.round(worked / 60000)
+    r.workedMin = Math.round(c.workedMs / 60000)
+    r.open = c.open
+    r.missingOut = c.missingOut
   }
-  for (const b of s.breaks.filter((b) => b.employee_id === empId)) {
-    const r = row(istDay(b.break_start))
-    const end = b.break_end ? Date.parse(b.break_end) : nowMs
-    r.breakMin += b.duration_minutes ?? Math.max(0, Math.round((end - Date.parse(b.break_start)) / 60000))
-  }
+  for (const [date, min] of creditBreaks(s.breaks.filter((b) => b.employee_id === empId), nowMs)) row(date).breakMin += min
   for (const t of s.timesheet.filter((t) => t.employee_id === empId)) {
     const r = row(t.entry_date)
     r.manual.push(t)
@@ -124,14 +108,17 @@ export function appUsage(s: Snapshot, empId: string | null, minDay?: string, max
 
 export function liveState(s: Snapshot, empId: string) {
   const today = s.today
-  const punches = s.punches.filter((p) => p.employee_id === empId && istDay(p.punch_time) === today).sort((a, b) => a.punch_time.localeCompare(b.punch_time))
-  const last = punches[punches.length - 1]
-  const onBreak = s.breaks.some((b) => b.employee_id === empId && !b.break_end && istDay(b.break_start) === today)
+  const all = s.punches.filter((p) => p.employee_id === empId).sort((a, b) => a.punch_time.localeCompare(b.punch_time))
+  const todays = all.filter((p) => istDay(p.punch_time) === today)
+  // The last punch decides, even when it was made on an earlier day (still punched in across midnight).
+  const last = all[all.length - 1]
+  const punchedIn = last?.punch_type === 'in'
+  const onBreak = punchedIn && s.breaks.some((b) => b.employee_id === empId && !b.break_end)
   const lastSession = s.latest.find((x) => x.employee_id === empId)
   return {
-    punchedIn: last?.punch_type === 'in',
-    punchedInToday: punches.length > 0,
-    since: last?.punch_type === 'in' ? last.punch_time : null,
+    punchedIn,
+    punchedInToday: todays.length > 0 || punchedIn,
+    since: punchedIn ? last.punch_time : null,
     onBreak,
     lastSession,
   }

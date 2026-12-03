@@ -1,5 +1,6 @@
 const { randomUUID } = require('crypto')
 const { categorize, toHost } = require('./rules')
+const { dayStartMs } = require('./elapsed')
 const { bucketStart, BUCKET_MS, summarize, addToBucket, scoreBucket, DEFAULT_SCORING } = require('./buckets')
 
 const ROTATE_MS = 5 * 60 * 1000 // close/reopen long sessions so they sync to the portal while still in progress
@@ -69,14 +70,17 @@ class ActivityMonitor {
       this.lastTickAt = t
       this.account(t, dt, app, category, input)
       const key = `${active}|${app}|${host ?? ''}|${category}`
-      if (this.current && this.current.key === key && t - this.current.startTime < ROTATE_MS) return
+      // A session never spans local midnight: it is closed at 00:00 and a new one starts, so each day's logs are its own.
+      const midnight = this.current && this.store.dayOf(this.current.startTime) !== this.store.dayOf(t) ? dayStartMs(t, this.store.tz) : null
+      if (this.current && midnight === null && this.current.key === key && t - this.current.startTime < ROTATE_MS) return
       // The idle clock started `idleFor` seconds ago, so the switch to idle is back-dated to that moment
       // (never before the previous session began): the quiet minutes are not credited to the last app.
       const prev = this.current
       const at = !active && prev?.isActive ? Math.max(prev.startTime, t - idleFor * 1000) : t
+      if (midnight !== null && at > midnight) { this.closeCurrent(midnight); this.current = { key: prev.key, id: randomUUID(), startTime: midnight, app: prev.app, url: prev.url, isActive: prev.isActive, category: prev.category } }
       this.closeCurrent(at)
       this.current = {
-        key, id: randomUUID(), startTime: at, app, url: host, isActive: active,
+        key, id: randomUUID(), startTime: midnight !== null ? Math.max(at, midnight) : at, app, url: host, isActive: active,
         category: active ? category : 'neutral',
       }
     } finally {
@@ -136,9 +140,7 @@ class ActivityMonitor {
   // a day without buckets has minutes but no percentage (pct = null).
   getStats(day = this.store.dayOf(this.now())) {
     const r = Math.round
-    const breaks = this.store.data.breaks
-      .filter((b) => this.store.dayOf(b.start) === day)
-      .reduce((a, b) => a + (b.minutes ?? Math.max(0, ((b.end ?? this.now()) - b.start) / 60000)), 0)
+    const breaks = this.store.dayTotals(day).breakMs / 60000
     const buckets = this.store.bucketsForDay(day)
     if (buckets.length) {
       const m = summarize(buckets, this.getScoring())

@@ -193,3 +193,24 @@ test('screenshot metadata syncs only when the org switch is on; images never lea
   await c.core.syncNow()
   assert.equal((await q(`select count(*)::int c from screenshots`))[0].c, 1)
 })
+
+test('after midnight yesterday\'s totals are sent once more and 4 Dec gets its own daily_stats row', async () => {
+  const { makeClock, run } = require('./helpers')
+  const ist = (s) => Date.parse(`${s}+05:30`)
+  const now = makeClock(new Date(ist('2026-12-03T23:40:00')).toISOString())
+  const { core } = live({ now })
+  await db.exec(`delete from daily_stats where stat_date in ('2026-12-03','2026-12-04')`)
+  await core.login('deena.s@barm.in', 'secret-pw')
+  core.punch('in')
+  await run(core, now, 15 * MIN) // 23:55
+  await core.syncNow()
+  const rows = async () => Object.fromEntries((await q(`select stat_date::text d, online_minutes m from daily_stats where stat_date in ('2026-12-03','2026-12-04')`)).map((r) => [r.d, r.m]))
+  assert.deepEqual(Object.keys(await rows()), ['2026-12-03'])
+  await run(core, now, 10 * MIN) // 00:05 on 4 Dec, still punched in
+  assert.ok((await core.syncNow()).ok)
+  await core.syncNow()
+  const r = await rows()
+  assert.ok(r['2026-12-03'] >= 19 && r['2026-12-03'] <= 21, `3 Dec was finalised at about 20 minutes, got ${r['2026-12-03']}`)
+  assert.ok(r['2026-12-04'] >= 4 && r['2026-12-04'] <= 6, `4 Dec has its own row with its own minutes, got ${r['2026-12-04']}`)
+  assert.equal((await q(`select count(*)::int c from attendance_punches where punch_time = $1`, [new Date(ist('2026-12-03T23:40:00')).toISOString()]))[0].c, 1)
+})

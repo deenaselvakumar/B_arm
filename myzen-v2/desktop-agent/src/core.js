@@ -57,6 +57,9 @@ function createCore({ dir, settings, source, now = () => Date.now() }) {
     syncing = (async () => {
       try {
         const p = store.pending()
+        // After midnight the previous day's final totals go out first (its row stops changing), then today's start a new row.
+        const today = store.dayOf(now())
+        const statsDay = store.data.statsDay && store.data.statsDay < today ? store.data.statsDay : today
         // Batches stay under the server caps (agent_sync accepts 1000 sessions / 200 of everything else per call).
         const batch = { punches: p.punches.slice(0, 200), breaks: p.breaks.slice(0, 200), timesheet: p.timesheet.slice(0, 200), sessions: p.sessions.slice(0, 500), screenshots: p.screenshots.slice(0, 100),
           buckets: p.buckets.slice(0, 250).map((b) => ({ start: b.start, version: b.version, payload: toPayload(b, scoringFromConfig(store.session?.config)) })) }
@@ -73,7 +76,7 @@ function createCore({ dir, settings, source, now = () => Date.now() }) {
           })),
           screenshots: batch.screenshots.map((x) => ({ id: x.id, time: iso(x.time), app: x.app, file: x.file, blurred: !!x.blurred, size: x.size ?? null })),
           buckets: batch.buckets.map((b) => b.payload).filter(Boolean),
-          stats: store.employee ? monitor.getStats() : undefined,
+          stats: store.employee ? monitor.getStats(statsDay) : undefined,
         }
         const { error } = await cloud.sync(store.session.token, payload)
         if (error) {
@@ -86,7 +89,9 @@ function createCore({ dir, settings, source, now = () => Date.now() }) {
           if (error.code === 'unauthorized') { store.session.expired = true; store.save(); lastSync.error = 'Session expired: please log in again' }
           return { error }
         }
+        if (store.employee && store.data.statsDay !== (statsDay < today ? today : statsDay)) { store.data.statsDay = statsDay < today ? today : statsDay; store.save() }
         store.markSynced(batch)
+        if (statsDay < today) setTimeout(() => syncNow().catch(() => {}), 200).unref?.()
         await screenshots.uploadPending(store.session.token).catch(() => {})
         currentStatus = payload.status
         lastSync.at = now()
@@ -246,6 +251,8 @@ function createCore({ dir, settings, source, now = () => Date.now() }) {
         screenshots: screenshots.summary(),
         detection: source.status ? source.status() : { method: 'simulated', tried: [], inputCounters: !!source.getInput },
         serverTime: now(),
+        timezone: settings.timezone,
+        day: store.dayOf(now()),
       }
     },
 

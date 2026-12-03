@@ -213,3 +213,40 @@ test('user report export: scores, wellness and one row per day of the month', ()
   assert.equal(days.find((r) => r[0] === '2026-10-06')[9], 'No data')
   assert.equal(days.find((r) => r[0] === '2026-10-04')[1], 'weekoff'); assert.equal(days.find((r) => r[0] === '2026-10-06')[2], 'absent')
 })
+
+// ------------------------------------------------------------------------------------------ midnight (IST)
+import { dayInfos } from '../lib/userReport.ts'
+import { creditWork, creditBreaks, istDayStart } from '../lib/workSegments.ts'
+
+const at = (s) => new Date(`${s}+05:30`).toISOString()
+const pun = (s, type) => ({ id: s + type, employee_id: EMP, punch_type: type, punch_time: at(s) })
+
+test('midnight: a shift across 00:00 is credited to both IST days, never to one', () => {
+  const c = ctxOf({ today: '2026-12-04', now: at('2026-12-04T13:47:00'), punches: [pun('2026-12-03T22:00:00', 'in'), pun('2026-12-04T01:30:00', 'out')], breaks: [brk('2026-12-03', '23:30', null)].map((b) => ({ ...b, break_end: at('2026-12-04T00:30:00') })) })
+  const d = dayInfos(c)
+  assert.equal(d.get('2026-12-03').workedMin + d.get('2026-12-03').breakMin, 120, '22:00-24:00 on 3 Dec')
+  assert.equal(d.get('2026-12-04').workedMin + d.get('2026-12-04').breakMin, 90, '00:00-01:30 on 4 Dec')
+  assert.equal(d.get('2026-12-03').breakMin, 30); assert.equal(d.get('2026-12-04').breakMin, 30, 'the break is split too')
+  assert.equal(d.get('2026-12-03').missingOut, false)
+  assert.equal(d.get('2026-12-04').lastOut, at('2026-12-04T01:30:00'))
+  assert.equal(d.get('2026-12-04').open, false, 'punched out: nothing is "in progress"')
+})
+
+test('midnight: still punched in from yesterday shows as punched in today, with today\'s part open and yesterday flagged', () => {
+  const c = ctxOf({ today: '2026-12-04', now: at('2026-12-04T09:00:00'), punches: [pun('2026-12-03T20:00:00', 'in')] })
+  const d = dayInfos(c)
+  assert.equal(d.get('2026-12-03').missingOut, true)
+  assert.equal(d.get('2026-12-03').workedMin, 240, '20:00-24:00')
+  assert.deepEqual([d.get('2026-12-04').open, d.get('2026-12-04').workedMin], [true, 540], 'today from 00:00 to now')
+})
+
+test('midnight: a forgotten punch-out is not stretched over every day since, and 4 Dec is its own day', () => {
+  const credit = creditWork([pun('2026-12-01T20:00:00', 'in')], Date.parse(at('2026-12-04T10:00:00')))
+  assert.deepEqual([...credit.keys()], ['2026-12-01', '2026-12-04'])
+  assert.equal(credit.get('2026-12-01').workedMs, 4 * 3600000)
+  assert.equal(credit.get('2026-12-04').workedMs, 10 * 3600000)
+  assert.equal(istDayStart(Date.parse(at('2026-12-04T00:00:00'))), Date.parse(at('2026-12-04T00:00:00')))
+  assert.equal(istDayStart(Date.parse(at('2026-12-03T23:59:59'))), Date.parse(at('2026-12-03T00:00:00')))
+  const br = creditBreaks([{ break_start: at('2026-12-03T23:00:00'), break_end: null, duration_minutes: null }], Date.parse(at('2026-12-04T09:00:00')))
+  assert.deepEqual([...br], [['2026-12-03', 60]], 'an open break from yesterday stops at its midnight')
+})

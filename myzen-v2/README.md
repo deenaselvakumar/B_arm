@@ -56,8 +56,8 @@ Sample data: Chandru P and Deena Selvakumar for Oct 2026 are seeded from the two
 ## Tests
 
 ```bash
-cd desktop-agent && npm test       # 70 agent tests (one more with PWSH=/path/to/pwsh, which also compiles fg.ps1): sync, consent, compression/blur, idle, offline backoff, 5-minute buckets, device registration, Windows detection chain
-cd .. && npm test                  # 30 tests: shift rules, XLSX writer, scoring vectors, demo buckets, User Detail calculations (scores, wellness, timeline, highlights), settings validation, migrations 002 + 003 + 004 + 006 (Node 22+ for the .ts imports)
+cd desktop-agent && npm test       # 79 agent tests (one more with PWSH=/path/to/pwsh, which also compiles fg.ps1): sync, consent, compression/blur, idle, offline backoff, 5-minute buckets, device registration, Windows detection chain
+cd .. && npm test                  # 33 tests: shift rules, XLSX writer, scoring vectors, demo buckets, User Detail calculations (scores, wellness, timeline, highlights), settings validation, migrations 002 + 003 + 004 + 006 (Node 22+ for the .ts imports)
 npm run check:schema               # schema.sql must equal migrations 001 to 004 and 006
 npm run build && npm run e2e       # 19 end-to-end tests: built portal + real agent core + the real SQL in PGlite
 ```
@@ -163,6 +163,8 @@ period % = sum(score x tracked seconds) / sum(tracked seconds)     time-weighted
 The weights (`score_weight_productive` 1, `score_weight_neutral` 0.5, `score_weight_unproductive` 0) and the full-activity threshold (`score_full_events_per_min` 15) are `system_config` keys, editable on Settings > Productivity score. They reach agents with the config payload (within 10 minutes or at login) and the portal with the snapshot. Changing them affects new buckets only; stored scores are not recomputed. `tests/score-vectors.json` runs against both implementations (agent JS and portal TS), including custom configs.
 
 **One number everywhere.** The header Productivity %, Today's Summary, Productivity tab, dashboard, reports, `daily_stats.productivity_percentage` and Performance (= (capacity + productivity) / 2) all use that time-weighted average of 5-minute scores; the old productive time / online time ratio is no longer used. With no buckets the portal shows **No data** (never 0%) and says how many hours of 5-minute data a number is based on. Older demo days stand in for days whose buckets were purged by retention and carry a synthesised rollup. Buckets live in `activity_buckets` (unique per employee and `bucket_start`), are sent through `agent_sync` with the anon key only, and `daily_stats` (`score_minutes`, `bucket_minutes`, `keystrokes`, `mouse_events`, `scroll_count`, `productivity_percentage`) is recomputed server-side per IST day. Buckets are deleted with raw activity after `activity_retention_days`.
+
+**Days start at local midnight (IST).** Punch segments and breaks that cross 00:00 are split between the two days in the portal (`lib/workSegments.ts`): yesterday's part goes to yesterday, today's to today, so Timesheet, Attendance and the timeline never credit a whole overnight shift to one day. A punch-in that was never closed is credited to its first day (until midnight, flagged "missing punch-out") and to today (from 00:00, "in progress"), not to every day in between, and Real Time keeps showing the employee as punched in until the punch-out. `daily_stats` rows are keyed by the agent's local date, so 4 Dec gets its own row at the first sync after midnight.
 
 **Old agents.** An agent without scroll counting omits `scroll_count` (stored as 0; its `mouse_events` already included scroll ticks), so its buckets stay valid. Windows detection is the only place that reads the wheel (`desktop-agent/src/win/fg.ps1`, delta magnitude only, never keys or window titles).
 
