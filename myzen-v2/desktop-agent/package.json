@@ -39,11 +39,17 @@
     },
     "files": [
       "src/**/*",
-      "package.json"
+      "package.json",
+      "!node_modules/{active-win,ffi-napi,ref-napi,ref-wchar-napi,ref-struct-di,iconv}/**"
     ],
     "win": {
       "target": [
-        "nsis"
+        {
+          "target": "nsis",
+          "arch": [
+            "x64"
+          ]
+        }
       ]
     },
     "mac": {
@@ -57,7 +63,20 @@
         "AppImage"
       ],
       "category": "Utility"
-    }
+    },
+    "extraResources": [
+      {
+        "from": "build/agent.env",
+        "to": ".env"
+      }
+    ],
+    "nsis": {
+      "oneClick": true,
+      "perMachine": false,
+      "runAfterFinish": true,
+      "createDesktopShortcut": true
+    },
+    "npmRebuild": false
   },
   "engines": {
     "node": ">=18"

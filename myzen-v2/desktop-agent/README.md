@@ -74,6 +74,12 @@ On startup the agent logs the method it chose: `[agent] foreground detection: po
 | macOS | App name + URL via `active-win`; the user must grant Screen Recording. Not run here. |
 | Linux | App name via `active-win` (X11). Simulator works anywhere. |
 
+## Building the Windows installer
+
+1. `cp build/agent.env.example build/agent.env` and fill in `SUPABASE_URL` and `SUPABASE_ANON_KEY` (public anon key only; `build/agent.env` is git-ignored). The installer ships it as `resources/.env`; an `.env` in the employee's data folder or a real environment variable still overrides it. Leave it blank for a demo-mode build.
+2. `npm ci && npm run dist:win` on Windows. On Linux it also needs `wine` (with 32-bit support) and `xvfb-run`: `xvfb-run -a npm run dist:win`.
+3. The result is `dist/MyZen Agent Setup <version>.exe` (one-click, per-user, desktop shortcut, starts with Windows). It is **not code-signed**, so Windows SmartScreen shows "unknown publisher" (More info > Run anyway) until you sign it. `active-win` and its native modules are left out on purpose: detection uses the bundled PowerShell helper.
+
 Honest status: the core (state machine, monitor, sync) is covered by tests. The Electron shell (`src/main.js`: window, tray, single instance) has been syntax-checked but **not launched** in the build sandbox (no display), and installers (`npm run dist:win`) have not been built or code-signed. Do a smoke test on a real Windows PC before rolling out.
 
 ## Activity logs

@@ -13,7 +13,11 @@ function dataDir(electronApp) {
 
 function loadEnv(dir) {
   const dotenv = require('dotenv')
-  for (const p of [path.join(process.cwd(), '.env'), path.join(dir, '..', '.env'), path.join(dir, '.env')]) {
+  // dotenv never overrides a variable that is already set, so the first file listed wins. The installer ships a
+  // public-config .env (URL + anon key only) in the app's resources folder; it is the lowest priority, so an .env in the
+  // data folder (or a real environment variable) can still override it.
+  const shipped = process.resourcesPath ? [path.join(process.resourcesPath, '.env')] : []
+  for (const p of [path.join(process.cwd(), '.env'), path.join(dir, '..', '.env'), path.join(dir, '.env'), ...shipped]) {
     if (fs.existsSync(p)) dotenv.config({ path: p })
   }
 }
